@@ -125,7 +125,10 @@ class WebhookController extends Controller
         $empresa    = Empresa::where('stripe_customer_id', $customerId)->first();
         if (! $empresa) return;
 
-        $subscriptionId = $invoice->subscription ?? $empresa->stripe_subscription_id;
+        // API basil+: la suscripción de la factura vive en parent.subscription_details.
+        $subscriptionId = $invoice->subscription
+            ?? $invoice->parent->subscription_details->subscription
+            ?? $empresa->stripe_subscription_id;
         if ($subscriptionId) {
             $subscription = \Stripe\Subscription::retrieve($subscriptionId);
             $planId = $subscription->metadata->plan_id ?? $empresa->plan_id;
@@ -153,9 +156,7 @@ class WebhookController extends Controller
         if (! $empresa) return;
 
         $planNombre    = $empresa->plan?->nombre ?? 'tu plan';
-        $vigencia = $subscription->current_period_end
-            ? Carbon::createFromTimestamp($subscription->current_period_end)
-            : null;
+        $vigencia = $this->periodEnd($subscription);
         $vigenciaHasta = $vigencia
             ? $vigencia->locale('es')->isoFormat('D [de] MMMM [de] YYYY')
             : null;
@@ -195,8 +196,8 @@ class WebhookController extends Controller
 
         $data = ['plan_estado' => $estado];
 
-        if (! empty($subscription->current_period_end)) {
-            $data['plan_vigente_hasta'] = Carbon::createFromTimestamp($subscription->current_period_end);
+        if ($vigencia = $this->periodEnd($subscription)) {
+            $data['plan_vigente_hasta'] = $vigencia;
         }
 
         $planId = $subscription->metadata->plan_id ?? $empresa->plan_id;
@@ -222,6 +223,28 @@ class WebhookController extends Controller
         }
     }
 
+    /**
+     * Fin del periodo pagado de una suscripción.
+     *
+     * Desde la API 2025-03-31 (basil) Stripe quitó `current_period_end` de la raíz de la
+     * suscripción y lo puso en cada item (`items.data[].current_period_end`). stripe-php v20
+     * usa la API 2026-04-22.dahlia, así que `Subscription::retrieve()` lo trae en items. Los
+     * eventos llegan con la versión del endpoint, que puede ser vieja (raíz) o nueva (items):
+     * se leen ambas. Antes solo se leía la raíz → null → plan_vigente_hasta nunca se movía.
+     */
+    private function periodEnd($subscription): ?Carbon
+    {
+        $timestamp = $subscription->current_period_end ?? null;
+
+        if (empty($timestamp)) {
+            foreach ($subscription->items->data ?? [] as $item) {
+                $timestamp = max((int) $timestamp, (int) ($item->current_period_end ?? 0));
+            }
+        }
+
+        return $timestamp ? Carbon::createFromTimestamp((int) $timestamp) : null;
+    }
+
     private function syncSubscriptionState(Empresa $empresa, $subscription, ?Plan $plan = null, ?string $customerId = null): void
     {
         $estado = match ($subscription->status ?? null) {
@@ -234,9 +257,7 @@ class WebhookController extends Controller
             'stripe_customer_id' => $customerId ?: $empresa->stripe_customer_id,
             'stripe_subscription_id' => $subscription->id ?? $empresa->stripe_subscription_id,
             'plan_estado' => $estado,
-            'plan_vigente_hasta' => ! empty($subscription->current_period_end)
-                ? Carbon::createFromTimestamp($subscription->current_period_end)
-                : $empresa->plan_vigente_hasta,
+            'plan_vigente_hasta' => $this->periodEnd($subscription) ?? $empresa->plan_vigente_hasta,
         ];
 
         if ($plan) {
