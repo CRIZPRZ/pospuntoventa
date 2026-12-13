@@ -41,6 +41,9 @@ class VentaCanjePuntosTest extends TestCase
         ]);
         app()->instance('tenant_id', $empresa->id);
 
+        // Puntos de lealtad es un módulo por empresa: sin él, LoyaltyService los apaga.
+        $empresa->modulos()->create(['modulo_key' => 'puntos_lealtad', 'activo' => true]);
+
         Configuracion::query()->create([
             'empresa_id' => $empresa->id,
             'config'     => ['loyalty' => [
