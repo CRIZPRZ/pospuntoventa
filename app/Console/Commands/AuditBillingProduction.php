@@ -64,7 +64,7 @@ class AuditBillingProduction extends Command
             }
 
             foreach ($sinPlanConModulos as $empresa) {
-                $empresa->modulos()->update(['activo' => false]);
+                $empresa->modulosDePlan()->update(['activo' => false]);
             }
 
             foreach ($sinPlanSinFecha as $empresa) {
@@ -77,7 +77,7 @@ class AuditBillingProduction extends Command
                     'plan_vigente_hasta' => now(),
                     'plan_precio_pactado' => null,
                 ]);
-                $empresa->modulos()->update(['activo' => false]);
+                $empresa->modulosDePlan()->update(['activo' => false]);
             }
 
             foreach ($planesManualesConStripe as $plan) {

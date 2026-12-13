@@ -260,7 +260,7 @@ class BillingController extends Controller
         $empresa->update(['plan_id' => $plan->id]);
 
         if (! empty($plan->modulos)) {
-            $empresa->modulos()->update(['activo' => false]);
+            $empresa->modulosDePlan()->update(['activo' => false]);
             foreach ($plan->modulos as $key) {
                 $empresa->modulos()->updateOrCreate(
                     ['modulo_key' => $key],

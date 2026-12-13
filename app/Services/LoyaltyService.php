@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Cliente;
 use App\Models\Configuracion;
+use App\Models\EmpresaModulo;
 use App\Models\LoyaltyTransaction;
 use App\Models\Venta;
 use Illuminate\Support\Facades\Cache;
@@ -23,13 +24,28 @@ class LoyaltyService
             $stored = $row?->config['loyalty'] ?? null;
         }
 
-        return array_replace([
+        $config = array_replace([
             'activo'           => false,
             'modo'             => 'total',
             'monto_por_punto'  => 10,
             'puntos_otorgados' => 1,
             'valor_punto'      => 1,
         ], $stored ?? []);
+
+        // El superadmin puede apagar el módulo por empresa: manda sobre la casilla del negocio.
+        if (! self::moduloActivo($empresaId)) {
+            $config['activo'] = false;
+        }
+
+        return $config;
+    }
+
+    public static function moduloActivo(int $empresaId): bool
+    {
+        return EmpresaModulo::where('empresa_id', $empresaId)
+            ->where('modulo_key', 'puntos_lealtad')
+            ->where('activo', true)
+            ->exists();
     }
 
     /**

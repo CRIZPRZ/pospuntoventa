@@ -196,7 +196,7 @@ class EmpresaController extends Controller
             // Sincronizar módulos de la empresa con los del plan
             if (! empty($plan->modulos)) {
                 // Desactivar todos primero
-                $empresa->modulos()->update(['activo' => false]);
+                $empresa->modulosDePlan()->update(['activo' => false]);
 
                 // Activar los del plan
                 foreach ($plan->modulos as $key) {
@@ -426,6 +426,8 @@ class EmpresaController extends Controller
             'reportes', 'proveedores', 'pagos_proveedores',
             'cotizaciones', 'pedidos', 'usuarios', 'roles',
             'configuracion',
+            // Por empresa (Empresa::MODULOS_POR_EMPRESA): el superadmin lo apaga por cliente.
+            'puntos_lealtad',
         ];
     }
 }

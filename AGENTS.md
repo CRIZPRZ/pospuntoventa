@@ -364,3 +364,12 @@ php artisan migrate --force
 - `config/app.php`: default `locale=es`, `fallback_locale=en` (y `.env.example` igual). Con fallback `es` una clave faltante vuelve a mostrarse cruda; con `en` cae al texto en inglés que trae el framework. En producción poner `APP_FALLBACK_LOCALE=en`.
 - Al agregar un campo nuevo con nombre técnico (`*_id`), darle nombre legible en `attributes` de `lang/es/validation.php`.
 - Test: `tests/Unit/TraduccionesValidacionTest.php`.
+
+## Puntos de lealtad como módulo POR EMPRESA (2026-12-13)
+- Reemplaza la decisión del 2026-08-17 ("no es módulo"): ahora es el módulo `puntos_lealtad`, que el superadmin prende/apaga por cliente (lista de módulos de la empresa en `Empresas.jsx`, endpoint existente de toggle por módulo).
+- **No es módulo de plan**: `Empresa::MODULOS_POR_EMPRESA = ['puntos_lealtad']`. Todas las sincronizaciones con el plan usan `$empresa->modulosDePlan()` (excluye esos módulos) en vez de `modulos()`: renovación/actualización Stripe (`WebhookController::sincronizarModulos`), `BillingController::cambiarPlan`, asignar plan en superadmin, borrar plan (`PlanController::destroy`), `PlanesSeeder` y `billing:audit-production`. Si no, lo que el superadmin apaga se reactivaría en el siguiente cobro. Cualquier código nuevo que resetee módulos por plan debe usar `modulosDePlan()`.
+- NO agregarlo a `PlanesSeeder` ni a la lista de módulos de `Planes.jsx` (si un plan lo incluyera, el loop `updateOrCreate` del plan lo forzaría a activo).
+- Default activo: está en `RegisterController::MODULOS_TRIAL` y `EmpresaController::modulosDefault()`. Migración `2026_12_13_000001_add_puntos_lealtad_module_to_empresas` lo crea activo para las empresas existentes (mismo comportamiento que antes).
+- Gate backend: `LoyaltyService::config()` fuerza `activo=false` si el módulo está apagado (`LoyaltyService::moduloActivo()`), así no se acumulan ni canjean puntos aunque el negocio tenga la casilla de Configuración prendida. Las ventas viejas conservan sus puntos y la cancelación los revierte igual.
+- `Empresa::tieneModulo($key)` helper nuevo.
+- Test: `tests/Feature/ModuloPuntosLealtadTest.php` (módulo apagado anula la config; una renovación Stripe sincroniza módulos de plan pero no toca `puntos_lealtad`, ni apagado ni prendido).

@@ -213,7 +213,7 @@ class WebhookController extends Controller
     {
         if (empty($plan->modulos)) return;
 
-        $empresa->modulos()->update(['activo' => false]);
+        $empresa->modulosDePlan()->update(['activo' => false]);
 
         foreach ($plan->modulos as $key) {
             $empresa->modulos()->updateOrCreate(

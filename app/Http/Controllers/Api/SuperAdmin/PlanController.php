@@ -79,7 +79,7 @@ class PlanController extends Controller
         ]);
 
         foreach ($plan->empresas as $empresa) {
-            $empresa->modulos()->update(['activo' => false]);
+            $empresa->modulosDePlan()->update(['activo' => false]);
         }
 
         $plan->delete();

@@ -24,6 +24,8 @@ class RegisterController extends Controller
         'reportes', 'proveedores', 'pagos_proveedores',
         'cotizaciones', 'pedidos', 'usuarios', 'roles',
         'configuracion',
+        // Por empresa (Empresa::MODULOS_POR_EMPRESA): el superadmin lo apaga por cliente.
+        'puntos_lealtad',
     ];
 
     public function register(Request $request)

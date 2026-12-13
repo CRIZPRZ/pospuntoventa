@@ -39,9 +39,28 @@ class Empresa extends Model
         return $this->hasMany(User::class);
     }
 
+    /**
+     * Módulos que se activan/desactivan por empresa desde superadmin y NO dependen
+     * del plan. Las sincronizaciones con el plan (renovación Stripe, cambio o borrado
+     * de plan, PlanesSeeder, billing:audit-production) no los tocan; si no, lo que el
+     * superadmin apaga se reactivaría solo en el siguiente cobro.
+     */
+    public const MODULOS_POR_EMPRESA = ['puntos_lealtad'];
+
     public function modulos(): HasMany
     {
         return $this->hasMany(EmpresaModulo::class);
+    }
+
+    /** Solo los módulos gobernados por el plan (excluye MODULOS_POR_EMPRESA). */
+    public function modulosDePlan(): HasMany
+    {
+        return $this->modulos()->whereNotIn('modulo_key', self::MODULOS_POR_EMPRESA);
+    }
+
+    public function tieneModulo(string $key): bool
+    {
+        return $this->modulos()->where('modulo_key', $key)->where('activo', true)->exists();
     }
 
     public function plan(): BelongsTo

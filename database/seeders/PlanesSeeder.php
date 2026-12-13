@@ -94,7 +94,7 @@ class PlanesSeeder extends Seeder
                         continue;
                     }
 
-                    $empresa->modulos()->update(['activo' => false]);
+                    $empresa->modulosDePlan()->update(['activo' => false]);
                     foreach ($empresa->plan->modulos ?? [] as $key) {
                         $empresa->modulos()->updateOrCreate(
                             ['modulo_key' => $key],
