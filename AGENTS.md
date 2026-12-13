@@ -358,3 +358,9 @@ php artisan migrate --force
 - Al tocar cualquier campo de objetos de Stripe, revisar el changelog de la versión de API que fija `stripe-php` (`vendor/stripe/stripe-php/lib/Util/ApiVersion.php`), no la del dashboard.
 - Desarrollo local: Stripe no alcanza `localhost`. Usar `stripe listen --api-key <sk_test> --forward-to http://localhost:8080/api/webhook/stripe` y poner en `.env` el `whsec_` que imprime (`stripe listen --print-secret`); el secreto de un endpoint del dashboard no sirve para el CLI. Para reprocesar un evento ya registrado hay que borrar su fila en `stripe_webhook_events` (si no, se ignora como duplicado) y `stripe events resend <evt>`.
 - Test: `tests/Feature/StripeWebhookPeriodEndTest.php` (formato viejo en raíz y nuevo en items, con firma real).
+
+## Mensajes de validación en español (2026-12-13)
+- **Bug resuelto**: con `APP_LOCALE=es` no existía `lang/es/`, así que todos los errores de validación salían como la clave cruda (`validation.exists`, `validation.required`…). Agregados `lang/es/validation.php` (todas las reglas de Laravel 13 + `attributes` con nombres legibles: `proveedor_id` → "proveedor", `items.*.producto_id` → "producto", etc.), `auth.php`, `passwords.php` y `pagination.php`.
+- `config/app.php`: default `locale=es`, `fallback_locale=en` (y `.env.example` igual). Con fallback `es` una clave faltante vuelve a mostrarse cruda; con `en` cae al texto en inglés que trae el framework. En producción poner `APP_FALLBACK_LOCALE=en`.
+- Al agregar un campo nuevo con nombre técnico (`*_id`), darle nombre legible en `attributes` de `lang/es/validation.php`.
+- Test: `tests/Unit/TraduccionesValidacionTest.php`.
