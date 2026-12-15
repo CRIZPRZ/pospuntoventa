@@ -18,6 +18,7 @@ use App\Http\Controllers\Api\ConfiguracionController;
 use App\Http\Controllers\Api\CortesController;
 use App\Http\Controllers\Api\MercadoLibreController;
 use App\Http\Controllers\Api\ProductoController;
+use App\Http\Controllers\Api\InventarioController;
 use App\Http\Controllers\Api\RegisterController;
 use App\Http\Controllers\Api\UsuarioController;
 use App\Http\Controllers\Api\VentaController;
@@ -81,11 +82,22 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::get('productos', [ProductoController::class, 'index']);
         Route::get('productos/{producto}', [ProductoController::class, 'show']);
     });
+    // Surtir stock: 'registrar entradas' O 'gestionar productos' (se valida en el controlador).
+    Route::post('productos/{producto}/agregar-stock', [ProductoController::class, 'agregarStock']);
+    Route::post('inventario/entradas', [InventarioController::class, 'registrarEntrada']);
+
+    // Kardex
+    Route::middleware('can:ver inventario')->group(function () {
+        Route::get('inventario/movimientos', [InventarioController::class, 'movimientos']);
+        Route::get('inventario/productos/{producto}/kardex', [InventarioController::class, 'kardexProducto']);
+        Route::get('inventario/entradas', [InventarioController::class, 'entradas']);
+        Route::get('inventario/entradas/{entrada}', [InventarioController::class, 'entrada']);
+    });
+
     Route::middleware('can:gestionar productos')->group(function () {
         Route::post('productos', [ProductoController::class, 'store']);
         Route::post('productos/importar', [ProductoController::class, 'importar']);
         Route::put('productos/{producto}', [ProductoController::class, 'update']);
-        Route::post('productos/{producto}/agregar-stock', [ProductoController::class, 'agregarStock']);
         Route::delete('productos/{producto}', [ProductoController::class, 'destroy']);
         Route::post('productos/{producto}/imprimir-etiqueta', [ProductoController::class, 'imprimirEtiqueta']);
     });

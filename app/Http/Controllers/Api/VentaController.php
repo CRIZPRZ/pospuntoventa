@@ -7,6 +7,7 @@ use App\Models\Caja;
 use App\Models\Producto;
 use App\Models\Venta;
 use App\Http\Controllers\Controller;
+use App\Services\InventarioService;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -175,7 +176,10 @@ class VentaController extends Controller
                 ]);
 
                 if ($item['producto']->control_stock) {
-                    $item['producto']->decrement('stock', $item['cantidad']);
+                    InventarioService::con(
+                        ['tipo' => 'venta', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $item['producto']->precio_compra],
+                        fn () => $item['producto']->decrement('stock', $item['cantidad'])
+                    );
                 }
             }
 
@@ -238,7 +242,10 @@ class VentaController extends Controller
 
             foreach ($venta->items as $item) {
                 if ($item->producto?->control_stock) {
-                    $item->producto->increment('stock', $item->cantidad);
+                    InventarioService::con(
+                        ['tipo' => 'cancelacion', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $item->costo_unitario, 'nota' => $request->input('motivo')],
+                        fn () => $item->producto->increment('stock', $item->cantidad)
+                    );
                 }
             }
 

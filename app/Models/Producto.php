@@ -44,6 +44,17 @@ class Producto extends Model
                 $model->sucursal_id = app('sucursal_id');
             }
         });
+
+        // Kardex: todo cambio de stock queda en inventario_movimientos.
+        // El contexto (venta, entrada, importación…) lo da InventarioService::con().
+        static::created(function (self $model) {
+            \App\Services\InventarioService::registrarCambio($model, 0, (int) $model->stock, 'inicial');
+        });
+        static::updated(function (self $model) {
+            if ($model->wasChanged('stock')) {
+                \App\Services\InventarioService::registrarCambio($model, (int) $model->getOriginal('stock'), (int) $model->stock, 'ajuste');
+            }
+        });
     }
 
     public function getImagenAttribute(?string $value): ?string
@@ -116,6 +127,11 @@ class Producto extends Model
     public function proveedor(): BelongsTo
     {
         return $this->belongsTo(Proveedor::class);
+    }
+
+    public function movimientosInventario(): HasMany
+    {
+        return $this->hasMany(InventarioMovimiento::class);
     }
 
     public function ventaItems(): HasMany

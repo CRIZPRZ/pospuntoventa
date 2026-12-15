@@ -519,7 +519,10 @@ class MercadoLibreService
         // If stock changed on ML, update local
         $mlStock = $item['available_quantity'] ?? 0;
         if ($pm->producto->control_stock && $pm->producto->stock !== $mlStock) {
-            $pm->producto->update(['stock' => $mlStock]);
+            InventarioService::con(
+                ['tipo' => 'mercado_libre', 'referencia' => $meliItemId, 'nota' => 'Stock sincronizado desde Mercado Libre'],
+                fn () => $pm->producto->update(['stock' => $mlStock])
+            );
         }
 
         $pm->update([
@@ -555,12 +558,18 @@ class MercadoLibreService
             if ($pm->esKit()) {
                 foreach ($pm->kits()->with('producto')->get() as $kitComp) {
                     if (!$kitComp->producto || !$kitComp->producto->control_stock) continue;
-                    $kitComp->producto->decrement('stock', $quantity * $kitComp->cantidad);
+                    InventarioService::con(
+                        ['tipo' => 'mercado_libre', 'referencia' => "ML orden {$orderId}", 'nota' => 'Vendido en Mercado Libre (kit)'],
+                        fn () => $kitComp->producto->decrement('stock', $quantity * $kitComp->cantidad)
+                    );
                 }
                 $this->updateKitStock($pm);
             } else {
                 if (!$pm->producto || !$pm->producto->control_stock) continue;
-                $pm->producto->decrement('stock', $quantity);
+                InventarioService::con(
+                    ['tipo' => 'mercado_libre', 'referencia' => "ML orden {$orderId}", 'nota' => 'Vendido en Mercado Libre'],
+                    fn () => $pm->producto->decrement('stock', $quantity)
+                );
                 $this->updateStock($pm->producto);
             }
         }

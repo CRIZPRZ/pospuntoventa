@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Models\Categoria;
 use App\Models\Producto;
 use App\Models\Proveedor;
+use App\Services\InventarioService;
 use App\Services\MercadoLibreService;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
@@ -68,7 +69,11 @@ class ProductoController extends Controller
     public function update(Request $request, Producto $producto)
     {
         $data = $this->validated($request, $producto);
-        $producto->update($data);
+        $motivo = $request->validate(['motivo_stock' => ['nullable', 'string', 'max:255']])['motivo_stock'] ?? null;
+        InventarioService::con(
+            ['tipo' => 'ajuste', 'referencia' => 'Edición de producto', 'nota' => $motivo],
+            fn () => $producto->update($data)
+        );
         $producto = $producto->fresh(['categoria', 'proveedor', 'mercadoLibre']);
 
         if ($producto->mercadoLibre->isNotEmpty()) {
@@ -93,13 +98,18 @@ class ProductoController extends Controller
      */
     public function agregarStock(Request $request, Producto $producto)
     {
+        abort_unless($request->user()->canAny(['registrar entradas', 'gestionar productos']), 403, 'No tienes permiso para agregar existencias.');
+
         $data = $request->validate([
             'cantidad' => ['required', 'integer', 'min:1', 'max:100000'],
         ]);
 
         $producto = \Illuminate\Support\Facades\DB::transaction(function () use ($producto, $data) {
             $locked = Producto::lockForUpdate()->findOrFail($producto->id);
-            $locked->increment('stock', $data['cantidad']);
+            InventarioService::con(
+                ['tipo' => 'entrada', 'referencia' => 'Punto de venta', 'nota' => 'Agregado al vender sin existencias'],
+                fn () => $locked->increment('stock', $data['cantidad'])
+            );
             return $locked->fresh(['categoria', 'proveedor', 'mercadoLibre']);
         });
 
@@ -153,64 +163,67 @@ class ProductoController extends Controller
         $provCache    = [];
         $sucursalId   = $this->sucursalId();
 
-        foreach ($request->productos as $indm => $item) {
-            try {
-                $categoriaId = null;
-                if (!empty($item['categoria'])) {
-                    $nombre = trim($item['categoria']);
-                    if (!isset($catCache[$nombre])) {
-                        $catCache[$nombre] = Categoria::firstOrCreate(
-                            ['nombre' => $nombre, 'sucursal_id' => $sucursalId],
-                            ['descripcion' => null, 'color' => '#2563eb', 'activo' => true]
-                        )->id;
+        // Kardex: altas y cambios de stock de esta importación quedan como 'importacion'.
+        InventarioService::con(['tipo' => 'importacion', 'referencia' => 'Importación Excel'], function () use ($request, &$creados, &$actualizados, &$errores, &$catCache, &$provCache, $sucursalId) {
+            foreach ($request->productos as $indm => $item) {
+                try {
+                    $categoriaId = null;
+                    if (!empty($item['categoria'])) {
+                        $nombre = trim($item['categoria']);
+                        if (!isset($catCache[$nombre])) {
+                            $catCache[$nombre] = Categoria::firstOrCreate(
+                                ['nombre' => $nombre, 'sucursal_id' => $sucursalId],
+                                ['descripcion' => null, 'color' => '#2563eb', 'activo' => true]
+                            )->id;
+                        }
+                        $categoriaId = $catCache[$nombre];
                     }
-                    $categoriaId = $catCache[$nombre];
-                }
 
-                $proveedorId = null;
-                if (!empty($item['proveedor'])) {
-                    $nombre = trim($item['proveedor']);
-                    if (!isset($provCache[$nombre])) {
-                        $provCache[$nombre] = Proveedor::firstOrCreate(
-                            ['nombre' => $nombre, 'sucursal_id' => $sucursalId],
-                            ['activo' => true]
-                        )->id;
+                    $proveedorId = null;
+                    if (!empty($item['proveedor'])) {
+                        $nombre = trim($item['proveedor']);
+                        if (!isset($provCache[$nombre])) {
+                            $provCache[$nombre] = Proveedor::firstOrCreate(
+                                ['nombre' => $nombre, 'sucursal_id' => $sucursalId],
+                                ['activo' => true]
+                            )->id;
+                        }
+                        $proveedorId = $provCache[$nombre];
                     }
-                    $proveedorId = $provCache[$nombre];
-                }
 
-                $data = [
-                    'nombre'        => $item['nombre'],
-                    'precio'        => $item['precio'] ?? 0,
-                    'precio_mayoreo' => $item['precio_mayoreo'] ?? null,
-                    'precio_compra' => $item['precio_compra'] ?? 0,
-                    'stock'         => $item['stock'] ?? 0,
-                    'stock_minimo'  => $item['stock_minimo'] ?? 0,
-                    'codigo_barras' => $item['codigo_barras'] ?? null,
-                    'categoria_id'  => $categoriaId,
-                    'proveedor_id'  => $proveedorId,
-                    'sucursal_id'   => $sucursalId,
-                    'activo'        => true,
-                ];
+                    $data = [
+                        'nombre'        => $item['nombre'],
+                        'precio'        => $item['precio'] ?? 0,
+                        'precio_mayoreo' => $item['precio_mayoreo'] ?? null,
+                        'precio_compra' => $item['precio_compra'] ?? 0,
+                        'stock'         => $item['stock'] ?? 0,
+                        'stock_minimo'  => $item['stock_minimo'] ?? 0,
+                        'codigo_barras' => $item['codigo_barras'] ?? null,
+                        'categoria_id'  => $categoriaId,
+                        'proveedor_id'  => $proveedorId,
+                        'sucursal_id'   => $sucursalId,
+                        'activo'        => true,
+                    ];
 
-                if (!empty($item['codigo_barras'])) {
-                    $producto = Producto::updateOrCreate(
-                        ['codigo_barras' => $item['codigo_barras']],
-                        $data
-                    );
-                    $producto->wasRecentlyCreated ? $creados++ : $actualizados++;
-                } else {
-                    Producto::create($data);
-                    $creados++;
+                    if (!empty($item['codigo_barras'])) {
+                        $producto = Producto::updateOrCreate(
+                            ['codigo_barras' => $item['codigo_barras']],
+                            $data
+                        );
+                        $producto->wasRecentlyCreated ? $creados++ : $actualizados++;
+                    } else {
+                        Producto::create($data);
+                        $creados++;
+                    }
+                } catch (\Exception $e) {
+                    $errores[] = [
+                        'fila'   => $indm + 1,
+                        'nombre' => $item['nombre'] ?? '?',
+                        'error'  => $e->getMessage(),
+                    ];
                 }
-            } catch (\Exception $e) {
-                $errores[] = [
-                    'fila'   => $index + 1,
-                    'nombre' => $item['nombre'] ?? '?',
-                    'error'  => $e->getMessage(),
-                ];
             }
-        }
+        });
 
         return response()->json([
             'creados'     => $creados,

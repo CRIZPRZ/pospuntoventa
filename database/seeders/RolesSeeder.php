@@ -13,6 +13,7 @@ class RolesSeeder extends Seeder
         $permissions = [
             'ver dashboard',
             'gestionar productos', 'ver productos',
+            'ver inventario', 'registrar entradas',
             'gestionar categorias', 'ver categorias',
             'realizar ventas', 'ver ventas', 'cancelar ventas',
             'gestionar caja', 'ver cortes', 'gestionar cortes',

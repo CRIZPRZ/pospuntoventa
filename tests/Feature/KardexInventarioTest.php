@@ -1,0 +1,193 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Events\VentaCompletada;
+use App\Http\Controllers\Api\VentaController;
+use App\Models\Caja;
+use App\Models\Empresa;
+use App\Models\EntradaMercancia;
+use App\Models\InventarioMovimiento;
+use App\Models\Producto;
+use App\Models\Proveedor;
+use App\Models\User;
+use App\Models\Venta;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Event;
+use Laravel\Sanctum\Sanctum;
+use Spatie\Permission\Models\Permission;
+use Spatie\Permission\PermissionRegistrar;
+use Tests\TestCase;
+
+/**
+ * Kardex: cada cambio de stock deja un movimiento con existencia antes/después,
+ * y las entradas de mercancía surten varios productos en una sola operación.
+ */
+class KardexInventarioTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Empresa $empresa;
+    private User $user;
+    private Producto $a;
+    private Producto $b;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Event::fake([VentaCompletada::class]);
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+        $this->empresa = Empresa::query()->create([
+            'nombre' => 'Tienda kardex', 'slug' => 'tienda-kardex', 'email' => 'kardex@example.test',
+            'plan_estado' => 'trial', 'plan_vigente_hasta' => now()->addDays(10),
+        ]);
+        app()->instance('tenant_id', $this->empresa->id);
+
+        $this->user = User::query()->create(['name' => 'Ana', 'email' => 'ana@example.test', 'password' => 'secret123', 'empresa_id' => $this->empresa->id]);
+
+        $this->a = Producto::query()->create(['empresa_id' => $this->empresa->id, 'nombre' => 'Labial', 'precio' => 40, 'precio_compra' => 20, 'stock' => 10, 'control_stock' => true]);
+        $this->b = Producto::query()->create(['empresa_id' => $this->empresa->id, 'nombre' => 'Rímel', 'precio' => 80, 'precio_compra' => 35, 'stock' => 0, 'control_stock' => true]);
+    }
+
+    private function movs(Producto $p)
+    {
+        return InventarioMovimiento::where('producto_id', $p->id)->orderBy('id')->get();
+    }
+
+    public function test_alta_con_stock_registra_inventario_inicial(): void
+    {
+        $m = $this->movs($this->a);
+        $this->assertCount(1, $m);
+        $this->assertSame('inicial', $m[0]->tipo);
+        $this->assertSame(10, $m[0]->cantidad);
+        $this->assertSame(10, $m[0]->stock_despues);
+
+        $this->assertCount(0, $this->movs($this->b)); // stock 0: nada que registrar
+    }
+
+    public function test_venta_y_cancelacion_quedan_en_el_kardex(): void
+    {
+        $caja = Caja::query()->create(['empresa_id' => $this->empresa->id, 'user_id' => $this->user->id, 'fondo_inicial' => 0, 'abierta_at' => now(), 'estado' => 'abierta']);
+
+        $request = Request::create('/api/ventas', 'POST', [
+            'tipo_pago' => 'efectivo', 'subtotal' => 80, 'impuesto' => 0,
+            'items' => [['producto_id' => $this->a->id, 'cantidad' => 2, 'precio_unitario' => 40, 'descuento' => 0, 'subtotal' => 80]],
+            'pagos' => [['metodo' => 'efectivo', 'monto' => 80, 'cambio' => 0]],
+        ]);
+        $request->setUserResolver(fn () => $this->user);
+        $this->actingAs($this->user);
+        $res = app(VentaController::class)->store($request);
+        $this->assertSame(201, $res->getStatusCode(), $res->getContent());
+        $venta = Venta::findOrFail($res->getData()->id);
+
+        $venta_mov = $this->movs($this->a)->last();
+        $this->assertSame('venta', $venta_mov->tipo);
+        $this->assertSame(-2, $venta_mov->cantidad);
+        $this->assertSame(10, $venta_mov->stock_antes);
+        $this->assertSame(8, $venta_mov->stock_despues);
+        $this->assertSame($venta->folio, $venta_mov->referencia);
+        $this->assertSame($this->user->id, $venta_mov->user_id);
+
+        $cancel = Request::create('/x', 'POST', ['motivo' => 'Cliente se arrepintió']);
+        $cancel->setUserResolver(fn () => $this->user);
+        app(VentaController::class)->cancelar($venta, $cancel);
+
+        $c = $this->movs($this->a)->last();
+        $this->assertSame('cancelacion', $c->tipo);
+        $this->assertSame(2, $c->cantidad);
+        $this->assertSame(10, $c->stock_despues);
+        $this->assertSame('Cliente se arrepintió', $c->nota);
+    }
+
+    public function test_editar_stock_queda_como_ajuste_con_motivo(): void
+    {
+        Permission::findOrCreate('gestionar productos', 'web');
+        $this->user->givePermissionTo('gestionar productos');
+        Sanctum::actingAs($this->user);
+
+        $this->putJson("/api/productos/{$this->a->id}", [
+            'nombre' => 'Labial', 'precio' => 40, 'precio_compra' => 20, 'stock' => 7, 'motivo_stock' => 'Merma: 3 rotos',
+        ])->assertOk();
+
+        $m = $this->movs($this->a)->last();
+        $this->assertSame('ajuste', $m->tipo);
+        $this->assertSame(-3, $m->cantidad);
+        $this->assertSame(7, $m->stock_despues);
+        $this->assertSame('Merma: 3 rotos', $m->nota);
+    }
+
+    public function test_entrada_de_mercancia_surte_varios_productos_de_un_jalon(): void
+    {
+        Permission::findOrCreate('registrar entradas', 'web');
+        $this->user->givePermissionTo('registrar entradas');
+        Sanctum::actingAs($this->user);
+        $prov = Proveedor::query()->create(['empresa_id' => $this->empresa->id, 'nombre' => 'PinkUP']);
+
+        $res = $this->postJson('/api/inventario/entradas', [
+            'proveedor_id' => $prov->id,
+            'nota' => 'Surtido semanal',
+            'actualizar_costo' => true,
+            'items' => [
+                ['producto_id' => $this->a->id, 'cantidad' => 5],
+                ['producto_id' => $this->b->id, 'cantidad' => 12, 'costo_unitario' => 30],
+                ['producto_id' => $this->a->id, 'cantidad' => 1], // repetido: se suma
+            ],
+        ])->assertCreated();
+
+        $this->assertSame('E-000001', $res->json('folio'));
+        $this->assertSame(2, $res->json('total_productos'));
+        $this->assertSame(18, $res->json('total_piezas'));
+        $this->assertEquals(6 * 20 + 12 * 30, (float) $res->json('total_costo'));
+
+        $this->assertSame(16, (int) $this->a->fresh()->stock);
+        $this->assertSame(12, (int) $this->b->fresh()->stock);
+        $this->assertEquals(30, (float) $this->b->fresh()->precio_compra); // costo actualizado
+
+        $mb = $this->movs($this->b)->where('tipo', 'entrada')->first();
+        $this->assertSame(12, $mb->cantidad);
+        $this->assertSame('E-000001', $mb->referencia);
+        $this->assertSame(EntradaMercancia::first()->id, $mb->entrada_id);
+        // Cambiar el costo no es un movimiento de stock: solo hay 1 renglón de B.
+        $this->assertCount(1, $this->movs($this->b));
+    }
+
+    public function test_sin_permiso_no_registra_entradas(): void
+    {
+        Sanctum::actingAs($this->user);
+
+        $this->postJson('/api/inventario/entradas', ['items' => [['producto_id' => $this->a->id, 'cantidad' => 5]]])
+            ->assertForbidden();
+        $this->assertSame(10, (int) $this->a->fresh()->stock);
+    }
+
+    public function test_no_puede_surtir_productos_de_otra_empresa(): void
+    {
+        Permission::findOrCreate('registrar entradas', 'web');
+        $this->user->givePermissionTo('registrar entradas');
+        Sanctum::actingAs($this->user);
+
+        $otra = Empresa::query()->create(['nombre' => 'Otra', 'slug' => 'otra-k', 'email' => 'otra@example.test']);
+        $ajeno = Producto::withoutGlobalScopes()->create(['empresa_id' => $otra->id, 'nombre' => 'Ajeno', 'precio' => 1, 'stock' => 1]);
+
+        $this->postJson('/api/inventario/entradas', ['items' => [['producto_id' => $ajeno->id, 'cantidad' => 5]]])
+            ->assertStatus(422);
+        $this->assertSame(1, (int) Producto::withoutGlobalScopes()->find($ajeno->id)->stock);
+    }
+
+    public function test_kardex_y_movimientos_requieren_ver_inventario(): void
+    {
+        Sanctum::actingAs($this->user);
+        $this->getJson('/api/inventario/movimientos')->assertForbidden();
+
+        Permission::findOrCreate('ver inventario', 'web');
+        $this->user->givePermissionTo('ver inventario');
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+        $this->getJson('/api/inventario/movimientos?producto_id=' . $this->a->id)
+            ->assertOk()->assertJsonPath('data.0.tipo', 'inicial');
+        $this->getJson("/api/inventario/productos/{$this->a->id}/kardex")
+            ->assertOk()->assertJsonPath('resumen.entradas', 10)->assertJsonPath('resumen.stock', 10);
+    }
+}

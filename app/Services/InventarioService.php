@@ -1,0 +1,134 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\EntradaMercancia;
+use App\Models\InventarioMovimiento;
+use App\Models\Producto;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Kardex de inventario.
+ *
+ * TODO cambio de stock de un Producto queda registrado: el observer del modelo
+ * (Producto::booted → created/updated) llama a registrarCambio(). Así ningún
+ * camino nuevo que toque stock (venta, import, ML, edición…) puede saltarse el
+ * historial. Cada camino solo declara su contexto con InventarioService::con():
+ *
+ *   InventarioService::con(['tipo' => 'venta', 'referencia' => $folio], fn () => $p->decrement('stock', 2));
+ *
+ * Sin contexto, un alta cuenta como 'inicial' y una edición como 'ajuste'.
+ */
+class InventarioService
+{
+    /** @var array<int, array<string, mixed>> */
+    private static array $contexto = [];
+
+    public static function con(array $contexto, callable $fn): mixed
+    {
+        self::$contexto[] = $contexto;
+        try {
+            return $fn();
+        } finally {
+            array_pop(self::$contexto);
+        }
+    }
+
+    private static function contextoActual(): array
+    {
+        return self::$contexto ? end(self::$contexto) : [];
+    }
+
+    /**
+     * Lo llama el observer de Producto. $antesMemoria/$despuesMemoria vienen del
+     * modelo en memoria; la existencia final se lee de la BD porque increment()
+     * sobre una instancia vieja calcula el valor en memoria con datos viejos,
+     * pero la BD sí aplica el delta correcto.
+     */
+    public static function registrarCambio(Producto $producto, int $antesMemoria, int $despuesMemoria, string $tipoDefault): void
+    {
+        $delta = $despuesMemoria - $antesMemoria;
+        if ($delta === 0) {
+            return;
+        }
+
+        $ctx = self::contextoActual();
+        $despues = (int) (Producto::withoutGlobalScopes()->withTrashed()->whereKey($producto->id)->value('stock') ?? $despuesMemoria);
+
+        InventarioMovimiento::create([
+            'empresa_id'     => $producto->empresa_id,
+            'sucursal_id'    => $producto->sucursal_id,
+            'producto_id'    => $producto->id,
+            'tipo'           => $ctx['tipo'] ?? $tipoDefault,
+            'cantidad'       => $delta,
+            'stock_antes'    => $despues - $delta,
+            'stock_despues'  => $despues,
+            'costo_unitario' => $ctx['costo_unitario'] ?? $producto->precio_compra,
+            'referencia'     => $ctx['referencia'] ?? null,
+            'nota'           => isset($ctx['nota']) ? mb_substr((string) $ctx['nota'], 0, 500) : null,
+            'user_id'        => $ctx['user_id'] ?? auth()->id(),
+            'venta_id'       => $ctx['venta_id'] ?? null,
+            'entrada_id'     => $ctx['entrada_id'] ?? null,
+        ]);
+    }
+
+    /**
+     * Entrada de mercancía (surtido): suma varias piezas de varios productos en
+     * una sola operación y deja un movimiento 'entrada' por producto.
+     *
+     * @param  array<int, array{producto_id:int, cantidad:int, costo_unitario?:float|null}>  $items
+     */
+    public function registrarEntrada(array $items, ?int $proveedorId, ?string $nota, bool $actualizarCosto, ?int $userId): EntradaMercancia
+    {
+        return DB::transaction(function () use ($items, $proveedorId, $nota, $actualizarCosto, $userId) {
+            // Un producto repetido en la lista se suma en un solo renglón.
+            $porProducto = [];
+            foreach ($items as $item) {
+                $id = (int) $item['producto_id'];
+                $porProducto[$id] ??= ['cantidad' => 0, 'costo_unitario' => null];
+                $porProducto[$id]['cantidad'] += (int) $item['cantidad'];
+                if (isset($item['costo_unitario']) && $item['costo_unitario'] !== '' && $item['costo_unitario'] !== null) {
+                    $porProducto[$id]['costo_unitario'] = (float) $item['costo_unitario'];
+                }
+            }
+
+            $entrada = EntradaMercancia::create([
+                'proveedor_id' => $proveedorId,
+                'user_id'      => $userId,
+                'nota'         => $nota,
+            ]);
+
+            $piezas = 0;
+            $costoTotal = 0.0;
+
+            foreach ($porProducto as $productoId => $dato) {
+                $producto = Producto::lockForUpdate()->findOrFail($productoId);
+                $costo = $dato['costo_unitario'] ?? (float) $producto->precio_compra;
+
+                self::con([
+                    'tipo'           => 'entrada',
+                    'referencia'     => $entrada->folio,
+                    'entrada_id'     => $entrada->id,
+                    'costo_unitario' => $costo,
+                    'nota'           => $nota,
+                    'user_id'        => $userId,
+                ], fn () => $producto->increment('stock', $dato['cantidad']));
+
+                if ($actualizarCosto && $dato['costo_unitario'] !== null && (float) $producto->precio_compra !== $dato['costo_unitario']) {
+                    $producto->update(['precio_compra' => $dato['costo_unitario']]);
+                }
+
+                $piezas += $dato['cantidad'];
+                $costoTotal += $dato['cantidad'] * $costo;
+            }
+
+            $entrada->update([
+                'total_productos' => count($porProducto),
+                'total_piezas'    => $piezas,
+                'total_costo'     => round($costoTotal, 2),
+            ]);
+
+            return $entrada->fresh(['proveedor:id,nombre', 'user:id,name']);
+        });
+    }
+}
