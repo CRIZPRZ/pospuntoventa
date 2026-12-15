@@ -85,6 +85,38 @@ class ProductoController extends Controller
         return response()->json($producto->fresh(['categoria', 'proveedor', 'mercadoLibre']));
     }
 
+    /**
+     * POST /api/productos/{producto}/agregar-stock  {cantidad}
+     * Suma existencias (no reemplaza). Lo usa el POS cuando un producto se quedó
+     * sin stock al momento de vender. Incremento atómico con lock para que dos
+     * cajas sumando al mismo tiempo no se pisen.
+     */
+    public function agregarStock(Request $request, Producto $producto)
+    {
+        $data = $request->validate([
+            'cantidad' => ['required', 'integer', 'min:1', 'max:100000'],
+        ]);
+
+        $producto = \Illuminate\Support\Facades\DB::transaction(function () use ($producto, $data) {
+            $locked = Producto::lockForUpdate()->findOrFail($producto->id);
+            $locked->increment('stock', $data['cantidad']);
+            return $locked->fresh(['categoria', 'proveedor', 'mercadoLibre']);
+        });
+
+        if ($producto->mercadoLibre->isNotEmpty()) {
+            try {
+                $this->meliService->syncProductData($producto);
+            } catch (\Throwable $e) {
+                Log::warning('No se pudo sincronizar el stock con Mercado Libre al agregar existencias', [
+                    'producto_id' => $producto->id,
+                    'message' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        return response()->json($producto);
+    }
+
     public function destroy(Producto $producto)
     {
         $producto->delete();

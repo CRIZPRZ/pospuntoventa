@@ -379,3 +379,9 @@ php artisan migrate --force
 - Fix: `config/app.php` → `'frontend_url' => rtrim(env('FRONTEND_URL', 'http://localhost:5173'), '/')`; notificación y vista usan `config('app.frontend_url')`. Producción necesita `FRONTEND_URL=https://eventpos.online` en `.env` + `php artisan optimize`.
 - **Regla**: nunca `env()` en `app/`, `resources/` ni `routes/`; solo dentro de `config/*.php`.
 - Test: `tests/Feature/ResetPasswordLinkTest.php`.
+
+## Agregar existencias desde el POS (2026-12-15)
+- `POST /api/productos/{producto}/agregar-stock` `{cantidad: int 1..100000}` (`ProductoController::agregarStock`, grupo `can:gestionar productos`). **Suma**, no reemplaza: `lockForUpdate` + `increment` dentro de transacción para que dos cajas no se pisen. Si el producto está ligado a Mercado Libre sincroniza con `syncProductData` (fallo solo se loguea).
+- Uso: en el POS, al tocar un producto sin existencias (o "+" cuando la venta ya tiene todo el stock), se abre `AgregarStockModal` (dentro de `POS.jsx`): captura piezas → suma stock → actualiza el stock del producto en todas las ventas abiertas (`cartStore.setItemStock`) → agrega 1 a la venta. Sin permiso `gestionar productos` (cajero) solo muestra aviso "pide a un supervisor".
+- No existe tabla de movimientos de inventario: el incremento no deja historial (quién/cuándo). Si se necesita auditoría, agregar ledger tipo `inventario_movimientos`.
+- Test: `tests/Feature/AgregarStockTest.php`.

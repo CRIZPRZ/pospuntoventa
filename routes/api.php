@@ -85,6 +85,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::post('productos', [ProductoController::class, 'store']);
         Route::post('productos/importar', [ProductoController::class, 'importar']);
         Route::put('productos/{producto}', [ProductoController::class, 'update']);
+        Route::post('productos/{producto}/agregar-stock', [ProductoController::class, 'agregarStock']);
         Route::delete('productos/{producto}', [ProductoController::class, 'destroy']);
         Route::post('productos/{producto}/imprimir-etiqueta', [ProductoController::class, 'imprimirEtiqueta']);
     });
