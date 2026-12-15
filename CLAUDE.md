@@ -382,3 +382,9 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
 - Lecturas (`can:ver inventario`): `GET /api/inventario/movimientos` (filtros producto_id, categoria_id, tipo, user_id, fechas, q), `GET /api/inventario/productos/{id}/kardex` (movimientos + resumen entradas/salidas/stock), `GET /api/inventario/entradas`, `GET /api/inventario/entradas/{id}`.
 - Permisos nuevos `ver inventario` y `registrar entradas` (migración `2026_12_15_000002` los da a todos los roles `admin`; los demás roles los asigna el dueño en Roles). Registrar entradas y `POST /productos/{id}/agregar-stock` aceptan `registrar entradas` **o** `gestionar productos` (validado en controlador con `canAny`), para poder dar surtido a un empleado sin dejarlo editar productos.
 - Tests: `tests/Feature/KardexInventarioTest.php`.
+
+## Admin = acceso total también en backend (2026-12-15)
+- **Bug resuelto**: el rol `admin` de cada empresa solo recibía los permisos que existían cuando se registró (`RegisterController` hace `syncPermissions(Permission::all())`). Permisos creados después (`ver dashboard` en algunos tenants, `ver inventario`, `registrar entradas`) no le llegaban: en Roles salía 0/N y, como el frontend deja pasar al admin a todo (Sidebar/RequirePermission), veía el menú pero el backend le respondía 403.
+- Fix: `Gate::before` en `AppServiceProvider` → `hasRole(admin)` = true para cualquier `can`/`canAny`/middleware `can:`. Migración `2026_12_15_000003_sync_admin_roles_all_permissions` asigna todos los permisos existentes a cada rol `admin` (solo datos/pantalla). Al crear un permiso nuevo ya no hace falta migración para el admin, pero sí conviene asignarlo en la misma migración para que Roles lo muestre.
+- Frontend `Roles.jsx`: el rol `admin` se muestra con todos los permisos activos y bloqueados ("El administrador siempre tiene acceso total").
+- Test: `KardexInventarioTest::test_admin_tiene_acceso_aunque_su_rol_no_tenga_el_permiso`.

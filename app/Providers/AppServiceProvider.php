@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 
@@ -16,6 +17,13 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // El rol 'admin' de cada empresa tiene acceso total, igual que en el frontend
+        // (Sidebar/RequirePermission). Sin esto, un admin registrado antes de que existiera
+        // un permiso nuevo veía el menú pero el backend le respondía 403.
+        Gate::before(function ($user) {
+            return method_exists($user, 'hasRole') && $user->hasRole('admin') ? true : null;
+        });
+
         RateLimiter::for('register', function (Request $request) {
             return [
                 Limit::perMinute(5)->by($request->ip()),

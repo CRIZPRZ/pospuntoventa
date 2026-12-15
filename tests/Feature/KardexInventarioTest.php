@@ -190,4 +190,18 @@ class KardexInventarioTest extends TestCase
         $this->getJson("/api/inventario/productos/{$this->a->id}/kardex")
             ->assertOk()->assertJsonPath('resumen.entradas', 10)->assertJsonPath('resumen.stock', 10);
     }
+
+    public function test_admin_tiene_acceso_aunque_su_rol_no_tenga_el_permiso(): void
+    {
+        // Rol admin de la empresa SIN permisos asignados (empresa registrada antes del permiso).
+        $roleId = \Illuminate\Support\Facades\DB::table('roles')->insertGetId([
+            'name' => 'admin', 'guard_name' => 'web', 'empresa_id' => $this->empresa->id, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $this->user->assignRole(\Spatie\Permission\Models\Role::find($roleId));
+        Permission::findOrCreate('ver inventario', 'web');
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+        Sanctum::actingAs($this->user);
+
+        $this->getJson('/api/inventario/movimientos')->assertOk();
+    }
 }
