@@ -385,3 +385,12 @@ php artisan migrate --force
 - Uso: en el POS, al tocar un producto sin existencias (o "+" cuando la venta ya tiene todo el stock), se abre `AgregarStockModal` (dentro de `POS.jsx`): captura piezas → suma stock → actualiza el stock del producto en todas las ventas abiertas (`cartStore.setItemStock`) → agrega 1 a la venta. Sin permiso `gestionar productos` (cajero) solo muestra aviso "pide a un supervisor".
 - No existe tabla de movimientos de inventario: el incremento no deja historial (quién/cuándo). Si se necesita auditoría, agregar ledger tipo `inventario_movimientos`.
 - Test: `tests/Feature/AgregarStockTest.php`.
+
+## Reportes por categoría (2026-12-15)
+- `GET /api/reportes/{general,ventas-por-dia,productos-top}` aceptan `categoria_id`. El filtro usa la **categoría actual del producto** (`ReportesController::productoIdsCategoria()`, incluye productos borrados): `venta_items` no guarda categoría, así que si el negocio mueve productos a "Rezagados" el reporte incluye también sus ventas anteriores.
+- Con categoría: `general` cuenta las ventas que traen algún producto de la categoría y suma **solo sus partidas** (ingresos, costo, por tipo de pago, canceladas), no el total del ticket. El inventario se limita a esos productos. `ventas.unidades` = piezas vendidas (también sin filtro).
+- `ventas-por-dia` ahora se calcula por partidas y devuelve `unidades`. Sin filtro, `monto` sigue siendo el total cobrado de los tickets (incluye descuentos a nivel venta). Con filtro, `monto` es la suma de partidas de la categoría (no descuenta canje de puntos ni descuentos globales).
+- `productos-top` con categoría devuelve TODOS los productos de la categoría (también sin ventas) con `stock` y `ultima_venta`.
+- **Bug resuelto**: `/api/reportes/categorias` agrupaba por `venta_items.categoria_id`, columna que no existe → 500 en cada carga de Reportes. Ahora agrupa por la categoría actual del producto.
+- Frontend `Reportes.jsx`: selector de categoría, periodo "Hoy", aviso del filtro activo, gráfica de piezas por día y tabla con stock actual y última venta. Con filtro, las tarjetas de crédito/abonos (que son del cliente, no de la categoría) se cambian por piezas vendidas / piezas en inventario. Subtítulo del periodo se mostraba un día antes (fecha parseada en UTC): ahora usa `T12:00:00`.
+- Test: `tests/Feature/ReportesCategoriaTest.php`.

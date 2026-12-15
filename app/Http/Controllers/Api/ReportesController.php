@@ -23,11 +23,28 @@ class ReportesController extends Controller
         return app()->bound('sucursal_id') ? (int) app('sucursal_id') : null;
     }
 
+    /**
+     * IDs de productos de la categoría filtrada (categoría ACTUAL del producto,
+     * incluye borrados para no perder su historial). null = sin filtro.
+     * venta_items no guarda categoría: si el negocio mueve productos a otra
+     * categoría (ej. "Rezagados"), el reporte incluye también sus ventas previas.
+     */
+    private function productoIdsCategoria(Request $request): ?\Illuminate\Support\Collection
+    {
+        if (! $request->filled('categoria_id')) {
+            return null;
+        }
+        return Producto::withTrashed()
+            ->where('categoria_id', (int) $request->categoria_id)
+            ->pluck('id');
+    }
+
     public function general(Request $request)
     {
         $request->validate([
             'fecha_inicio' => 'nullable|date',
             'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
+            'categoria_id' => 'nullable|integer',
         ]);
 
         $inicio     = $request->filled('fecha_inicio') ? Carbon::parse($request->fecha_inicio)->startOfDay() : Carbon::now()->startOfMonth();
@@ -37,28 +54,55 @@ class ReportesController extends Controller
         $ventasQ = Venta::whereBetween('created_at', [$inicio, $fin])
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId));
 
+        $catIds = $this->productoIdsCategoria($request);
+        if ($catIds !== null) {
+            // Solo ventas que incluyen productos de la categoría.
+            $ventasQ->whereHas('items', fn ($q) => $q->whereIn('producto_id', $catIds));
+        }
+
         $ventas           = (clone $ventasQ)->where('estado', '!=', 'cancelada')->get();
         $ventasCanceladas = (clone $ventasQ)->where('estado', 'cancelada')->get();
 
-        $totalVentas   = $ventas->count();
-        $totalIngresos = $ventas->sum('total');
-        $totalCancelado = $ventasCanceladas->sum('total');
-        $numCanceladas  = $ventasCanceladas->count();
+        $items = VentaItem::whereIn('venta_id', $ventas->pluck('id'))
+            ->when($catIds !== null, fn ($q) => $q->whereIn('producto_id', $catIds))
+            ->get();
 
-        $totalCosto = VentaItem::whereIn('venta_id', $ventas->pluck('id'))
-            ->get()
-            ->sum(fn ($item) => ($item->costo_unitario ?? 0) * $item->cantidad);
+        $totalVentas    = $ventas->count();
+        $numCanceladas  = $ventasCanceladas->count();
+        $unidadesVendidas = (int) $items->sum('cantidad');
+
+        if ($catIds !== null) {
+            // Con categoría, los montos salen de las partidas de esa categoría, no
+            // del total del ticket (que puede traer productos de otras).
+            $totalIngresos  = $items->sum('subtotal');
+            $totalCancelado = VentaItem::whereIn('venta_id', $ventasCanceladas->pluck('id'))
+                ->whereIn('producto_id', $catIds)->sum('subtotal');
+        } else {
+            $totalIngresos  = $ventas->sum('total');
+            $totalCancelado = $ventasCanceladas->sum('total');
+        }
+
+        $totalCosto = $items->sum(fn ($item) => ($item->costo_unitario ?? 0) * $item->cantidad);
 
         $gananciaNeta  = (float) $totalIngresos - $totalCosto;
         $margen        = $totalIngresos > 0 ? ($gananciaNeta / $totalIngresos) * 100 : 0;
         $ticketPromedio = $totalVentas > 0 ? $totalIngresos / $totalVentas : 0;
 
-        $ventasEfectivo = $ventas->where('tipo_pago', 'efectivo')->sum('total');
-        $ventasTarjeta  = $ventas->where('tipo_pago', 'tarjeta')->sum('total');
-        $ventasCredito  = $ventas->where('tipo_pago', 'credito')->sum('total');
+        if ($catIds !== null) {
+            $tipoPorVenta = $ventas->pluck('tipo_pago', 'id');
+            $porTipo = fn ($tipo) => $items->filter(fn ($i) => ($tipoPorVenta[$i->venta_id] ?? null) === $tipo)->sum('subtotal');
+            $ventasEfectivo = $porTipo('efectivo');
+            $ventasTarjeta  = $porTipo('tarjeta');
+            $ventasCredito  = $porTipo('credito');
+        } else {
+            $ventasEfectivo = $ventas->where('tipo_pago', 'efectivo')->sum('total');
+            $ventasTarjeta  = $ventas->where('tipo_pago', 'tarjeta')->sum('total');
+            $ventasCredito  = $ventas->where('tipo_pago', 'credito')->sum('total');
+        }
 
         $productos = Producto::where('activo', true)
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
+            ->when($catIds !== null, fn ($q) => $q->whereIn('id', $catIds))
             ->get();
 
         $valorInventario      = $productos->sum(fn ($p) => ($p->costo ?? 0) * ($p->stock ?? 0));
@@ -105,6 +149,7 @@ class ReportesController extends Controller
                 'ticket_promedio' => (float) $ticketPromedio,
                 'canceladas'      => $numCanceladas,
                 'monto_cancelado' => (float) $totalCancelado,
+                'unidades'        => $unidadesVendidas,
             ],
             'ganancias' => [
                 'ingresos'           => (float) $totalIngresos,
@@ -139,26 +184,50 @@ class ReportesController extends Controller
         $request->validate([
             'fecha_inicio' => 'nullable|date',
             'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
+            'categoria_id' => 'nullable|integer',
         ]);
 
         $inicio     = $request->filled('fecha_inicio') ? Carbon::parse($request->fecha_inicio)->startOfDay() : Carbon::now()->subDays(29)->startOfDay();
         $fin        = $request->filled('fecha_fin')    ? Carbon::parse($request->fecha_fin)->endOfDay()      : Carbon::now()->endOfDay();
         $sucursalId = $this->sucursalId($request);
+        $catIds     = $this->productoIdsCategoria($request);
 
-        $ventas = Venta::where('estado', '!=', 'cancelada')
-            ->whereBetween('created_at', [$inicio, $fin])
-            ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
-            ->selectRaw('DATE(created_at) as fecha, COUNT(*) as total, SUM(total) as monto')
+        // Por partidas: permite filtrar por categoría y sumar unidades. La partida
+        // se crea en la misma transacción que la venta, así que su created_at es
+        // el día de la venta. whereHas('venta') conserva el scope del tenant.
+        $ventas = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
+                $q->where('estado', '!=', 'cancelada')
+                  ->whereBetween('created_at', [$inicio, $fin])
+                  ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
+            })
+            ->when($catIds !== null, fn ($q) => $q->whereIn('producto_id', $catIds))
+            ->selectRaw('DATE(created_at) as fecha, COUNT(DISTINCT venta_id) as total, SUM(subtotal) as monto, SUM(cantidad) as unidades')
             ->groupBy('fecha')
             ->orderBy('fecha')
-            ->get()
-            ->map(fn ($v) => [
-                'fecha' => $v->fecha,
-                'total' => (int) $v->total,
-                'monto' => (float) $v->monto,
-            ]);
+            ->get();
 
-        return response()->json($ventas);
+        // Sin filtro, el monto del día es el total cobrado de los tickets (incluye
+        // descuentos a nivel venta), igual que antes.
+        if ($catIds === null) {
+            $totales = Venta::where('estado', '!=', 'cancelada')
+                ->whereBetween('created_at', [$inicio, $fin])
+                ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
+                ->selectRaw('DATE(created_at) as fecha, SUM(total) as monto')
+                ->groupBy('fecha')
+                ->pluck('monto', 'fecha');
+            $ventas->each(function ($v) use ($totales) {
+                if (isset($totales[$v->fecha])) {
+                    $v->monto = $totales[$v->fecha];
+                }
+            });
+        }
+
+        return response()->json($ventas->map(fn ($v) => [
+            'fecha'    => $v->fecha,
+            'total'    => (int) $v->total,
+            'monto'    => (float) $v->monto,
+            'unidades' => (int) $v->unidades,
+        ])->values());
     }
 
     public function productosTop(Request $request)
@@ -167,12 +236,18 @@ class ReportesController extends Controller
             'fecha_inicio' => 'nullable|date',
             'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
             'limite'       => 'nullable|integer|min:1|max:50',
+            'categoria_id' => 'nullable|integer',
         ]);
 
         $inicio     = $request->filled('fecha_inicio') ? Carbon::parse($request->fecha_inicio)->startOfDay() : Carbon::now()->startOfMonth()->startOfDay();
         $fin        = $request->filled('fecha_fin')    ? Carbon::parse($request->fecha_fin)->endOfDay()      : Carbon::now()->endOfDay();
         $limite     = $request->integer('limite', 10);
         $sucursalId = $this->sucursalId($request);
+        $catIds     = $this->productoIdsCategoria($request);
+
+        if ($catIds !== null) {
+            return response()->json($this->productosDeCategoria($catIds, $inicio, $fin, $sucursalId));
+        }
 
         $top = VentaItem::selectRaw('nombre_producto, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso, AVG(precio_unitario) as precio_promedio')
             ->whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
@@ -194,6 +269,44 @@ class ReportesController extends Controller
         return response()->json($top);
     }
 
+    /**
+     * Con filtro de categoría: TODOS los productos de la categoría (también los
+     * que no se vendieron, que son justo los que interesan en "rezagados"), con
+     * su stock actual y lo vendido en el periodo.
+     */
+    private function productosDeCategoria($catIds, Carbon $inicio, Carbon $fin, ?int $sucursalId): array
+    {
+        $vendidos = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
+                $q->where('estado', '!=', 'cancelada')
+                  ->whereBetween('created_at', [$inicio, $fin])
+                  ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
+            })
+            ->whereIn('producto_id', $catIds)
+            ->selectRaw('producto_id, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso, AVG(precio_unitario) as precio_promedio, MAX(created_at) as ultima_venta')
+            ->groupBy('producto_id')
+            ->get()
+            ->keyBy('producto_id');
+
+        return Producto::whereIn('id', $catIds)
+            ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
+            ->get()
+            ->map(function ($p) use ($vendidos) {
+                $v = $vendidos->get($p->id);
+                return [
+                    'producto_id'     => $p->id,
+                    'producto'        => $p->nombre,
+                    'vendidos'        => (int) ($v->total_vendido ?? 0),
+                    'ingreso'         => (float) ($v->total_ingreso ?? 0),
+                    'precio_promedio' => (float) round($v->precio_promedio ?? $p->precio, 2),
+                    'stock'           => (int) $p->stock,
+                    'ultima_venta'    => $v?->ultima_venta ? Carbon::parse($v->ultima_venta)->format('Y-m-d') : null,
+                ];
+            })
+            ->sortByDesc('vendidos')
+            ->values()
+            ->all();
+    }
+
     public function categoriasReporte(Request $request)
     {
         $request->validate([
@@ -205,23 +318,29 @@ class ReportesController extends Controller
         $fin        = $request->filled('fecha_fin')    ? Carbon::parse($request->fecha_fin)->endOfDay()      : Carbon::now()->endOfDay();
         $sucursalId = $this->sucursalId($request);
 
-        $categorias = VentaItem::selectRaw('categoria_id, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso')
-            ->whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
+        // venta_items no tiene categoria_id (antes esta consulta tronaba con 500):
+        // se agrupa por la categoría actual del producto.
+        $items = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
                 $q->where('estado', '!=', 'cancelada')
                   ->whereBetween('created_at', [$inicio, $fin])
                   ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
             })
-            ->whereNotNull('categoria_id')
-            ->groupBy('categoria_id')
-            ->orderByDesc('total_ingreso')
-            ->get()
-            ->map(function ($item) {
-                return [
-                    'categoria_id' => $item->categoria_id,
-                    'vendidos'     => (int) $item->total_vendido,
-                    'ingreso'      => (float) $item->total_ingreso,
-                ];
-            });
+            ->selectRaw('producto_id, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso')
+            ->groupBy('producto_id')
+            ->get();
+
+        $categoriaDe = Producto::withTrashed()->whereIn('id', $items->pluck('producto_id'))->pluck('categoria_id', 'id');
+
+        $categorias = $items
+            ->groupBy(fn ($i) => $categoriaDe[$i->producto_id] ?? null)
+            ->filter(fn ($_, $cat) => $cat !== '' && $cat !== null)
+            ->map(fn ($grupo, $cat) => [
+                'categoria_id' => (int) $cat,
+                'vendidos'     => (int) $grupo->sum('total_vendido'),
+                'ingreso'      => (float) $grupo->sum('total_ingreso'),
+            ])
+            ->sortByDesc('ingreso')
+            ->values();
 
         return response()->json($categorias);
     }

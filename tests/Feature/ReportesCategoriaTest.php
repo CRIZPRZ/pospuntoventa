@@ -1,0 +1,122 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Http\Controllers\Api\ReportesController;
+use App\Models\Categoria;
+use App\Models\Empresa;
+use App\Models\Producto;
+use App\Models\User;
+use App\Models\Venta;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
+use Tests\TestCase;
+
+/**
+ * Filtro por categoría en Reportes (ej. "Rezagados"): montos por partida de la
+ * categoría (no el ticket completo), productos sin ventas incluidos con su stock,
+ * y la categoría se toma del producto ACTUAL (venta_items no la guarda).
+ */
+class ReportesCategoriaTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Categoria $rezagados;
+    private Producto $viejo;
+    private Producto $sinVentas;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $empresa = Empresa::query()->create(['nombre' => 'Tienda', 'slug' => 'tienda-rep', 'email' => 'rep@example.test']);
+        app()->instance('tenant_id', $empresa->id);
+        $user = User::query()->create(['name' => 'Admin', 'email' => 'rep-admin@example.test', 'password' => 'secret123', 'empresa_id' => $empresa->id]);
+
+        $general         = Categoria::query()->create(['empresa_id' => $empresa->id, 'nombre' => 'General']);
+        $this->rezagados = Categoria::query()->create(['empresa_id' => $empresa->id, 'nombre' => 'Rezagados']);
+
+        $normal          = $this->producto($empresa->id, $general->id, 'Normal', 100, 10);
+        $this->viejo     = $this->producto($empresa->id, $general->id, 'Viejo', 50, 7);
+        $this->sinVentas = $this->producto($empresa->id, $this->rezagados->id, 'Sin ventas', 30, 4);
+
+        // Un ticket mixto: 1 Normal ($100) + 2 Viejo ($50 c/u), pagado en efectivo.
+        $venta = Venta::query()->create([
+            'empresa_id' => $empresa->id, 'user_id' => $user->id,
+            'subtotal' => 200, 'total' => 200, 'tipo_pago' => 'efectivo', 'estado' => 'completada',
+        ]);
+        $venta->items()->create(['producto_id' => $normal->id, 'nombre_producto' => 'Normal', 'precio_unitario' => 100, 'costo_unitario' => 60, 'cantidad' => 1, 'descuento' => 0, 'subtotal' => 100]);
+        $venta->items()->create(['producto_id' => $this->viejo->id, 'nombre_producto' => 'Viejo', 'precio_unitario' => 50, 'costo_unitario' => 20, 'cantidad' => 2, 'descuento' => 0, 'subtotal' => 100]);
+
+        // Después de vender, "Viejo" se mueve a Rezagados: su venta debe contar ahí.
+        $this->viejo->update(['categoria_id' => $this->rezagados->id]);
+    }
+
+    private function producto(int $empresaId, int $catId, string $nombre, float $precio, int $stock): Producto
+    {
+        return Producto::query()->create([
+            'empresa_id' => $empresaId, 'categoria_id' => $catId, 'nombre' => $nombre,
+            'precio' => $precio, 'precio_compra' => $precio / 2, 'stock' => $stock, 'control_stock' => true,
+        ]);
+    }
+
+    private function llamar(string $metodo, array $params = []): mixed
+    {
+        $base = ['fecha_inicio' => now()->toDateString(), 'fecha_fin' => now()->toDateString()];
+        $res  = app(ReportesController::class)->{$metodo}(Request::create('/x', 'GET', $base + $params));
+        return $res->getData(true);
+    }
+
+    public function test_general_con_categoria_suma_solo_sus_partidas(): void
+    {
+        $r = $this->llamar('general', ['categoria_id' => $this->rezagados->id]);
+
+        $this->assertSame(1, $r['ventas']['total']);           // el ticket que trae algo de la categoría
+        $this->assertEquals(100.0, $r['ventas']['ingresos']);   // solo las 2 piezas de Viejo, no los $200
+        $this->assertSame(2, $r['ventas']['unidades']);
+        $this->assertEquals(40.0, $r['ganancias']['costo_ventas']);
+        $this->assertEquals(100.0, $r['por_pago']['efectivo']);
+        $this->assertSame(11, $r['inventario']['unidades']);    // stock de Viejo (7) + Sin ventas (4)
+    }
+
+    public function test_general_sin_categoria_no_cambia(): void
+    {
+        $r = $this->llamar('general');
+
+        $this->assertEquals(200.0, $r['ventas']['ingresos']);
+        $this->assertSame(3, $r['ventas']['unidades']);
+    }
+
+    public function test_productos_de_categoria_incluye_los_que_no_se_vendieron(): void
+    {
+        $r = collect($this->llamar('productosTop', ['categoria_id' => $this->rezagados->id]))->keyBy('producto');
+
+        $this->assertSame(['Viejo', 'Sin ventas'], $r->keys()->all());
+        $this->assertSame(2, $r['Viejo']['vendidos']);
+        $this->assertSame(7, $r['Viejo']['stock']);
+        $this->assertSame(0, $r['Sin ventas']['vendidos']);
+        $this->assertSame(4, $r['Sin ventas']['stock']);
+        $this->assertNull($r['Sin ventas']['ultima_venta']);
+    }
+
+    public function test_ventas_por_dia_con_categoria_y_unidades(): void
+    {
+        $r = $this->llamar('ventasPorDia', ['categoria_id' => $this->rezagados->id]);
+
+        $this->assertCount(1, $r);
+        $this->assertEquals(100.0, $r[0]['monto']);
+        $this->assertSame(2, $r[0]['unidades']);
+
+        $sinFiltro = $this->llamar('ventasPorDia');
+        $this->assertEquals(200.0, $sinFiltro[0]['monto']);   // total cobrado del ticket
+        $this->assertSame(3, $sinFiltro[0]['unidades']);
+    }
+
+    public function test_reporte_de_categorias_ya_no_truena(): void
+    {
+        $r = collect($this->llamar('categoriasReporte'))->keyBy('categoria_id');
+
+        $this->assertEquals(100.0, $r[$this->rezagados->id]['ingreso']);
+        $this->assertSame(2, $r[$this->rezagados->id]['vendidos']);
+    }
+}
