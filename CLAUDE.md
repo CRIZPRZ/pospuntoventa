@@ -351,3 +351,9 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
 - Gate backend: `LoyaltyService::config()` fuerza `activo=false` si el módulo está apagado (`LoyaltyService::moduloActivo()`), así no se acumulan ni canjean puntos aunque el negocio tenga la casilla de Configuración prendida. Las ventas viejas conservan sus puntos y la cancelación los revierte igual.
 - `Empresa::tieneModulo($key)` helper nuevo.
 - Test: `tests/Feature/ModuloPuntosLealtadTest.php` (módulo apagado anula la config; una renovación Stripe sincroniza módulos de plan pero no toca `puntos_lealtad`, ni apagado ni prendido).
+
+## Links de correos al frontend: `config('app.frontend_url')` (2026-12-15)
+- **Bug resuelto**: el correo de restablecer contraseña mandaba a `http://localhost:5173/reset-password...` en producción. Causa: `ResetPasswordNotification` usaba `config('app.frontend_url', env('FRONTEND_URL', ...))`, pero esa clave no existía en `config/app.php` y con la config cacheada (`php artisan optimize`) `env()` fuera de `config/` devuelve `null` → caía al default localhost. Mismo bug en `emails/welcome.blade.php` (links a dashboard y Mi Plan).
+- Fix: `config/app.php` → `'frontend_url' => rtrim(env('FRONTEND_URL', 'http://localhost:5173'), '/')`; notificación y vista usan `config('app.frontend_url')`. Producción necesita `FRONTEND_URL=https://eventpos.online` en `.env` + `php artisan optimize`.
+- **Regla**: nunca `env()` en `app/`, `resources/` ni `routes/`; solo dentro de `config/*.php`.
+- Test: `tests/Feature/ResetPasswordLinkTest.php`.

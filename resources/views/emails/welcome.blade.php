@@ -22,7 +22,7 @@
 
 {{-- CTA principal --}}
 <div style="text-align:center;margin-bottom:36px;">
-  <a href="{{ env('FRONTEND_URL', 'http://localhost:5173') }}/dashboard"
+  <a href="{{ config('app.frontend_url') }}/dashboard"
      style="display:inline-block;background:#2563eb;color:white;text-decoration:none;padding:14px 32px;border-radius:10px;font-weight:700;font-size:16px;letter-spacing:-0.2px;">
     Entrar a mi cuenta →
   </a>
@@ -59,7 +59,7 @@
   <p style="margin:0;font-size:13px;color:#1e40af;line-height:1.6;">
     <strong>⏱ Tu prueba gratuita termina en {{ $diasTrial }} días.</strong><br/>
     Sin tarjeta de crédito por ahora. Cuando estés listo, puedes elegir el plan que mejor se adapte a tu negocio desde
-    <a href="{{ env('FRONTEND_URL', 'http://localhost:5173') }}/mi-plan" style="color:#2563eb;font-weight:700;">Mi Plan</a>.
+    <a href="{{ config('app.frontend_url') }}/mi-plan" style="color:#2563eb;font-weight:700;">Mi Plan</a>.
   </p>
 </div>
 

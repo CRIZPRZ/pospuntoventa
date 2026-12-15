@@ -55,6 +55,13 @@ return [
     'url' => env('APP_URL', 'http://localhost'),
 
     /*
+    | URL pública del frontend (links en correos: restablecer contraseña,
+    | bienvenida). Debe leerse con config('app.frontend_url'): env() fuera de
+    | config/ devuelve null cuando la config está cacheada (php artisan optimize).
+    */
+    'frontend_url' => rtrim(env('FRONTEND_URL', 'http://localhost:5173'), '/'),
+
+    /*
     |--------------------------------------------------------------------------
     | Application Timezone
     |--------------------------------------------------------------------------
