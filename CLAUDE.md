@@ -388,3 +388,8 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
 - Fix: `Gate::before` en `AppServiceProvider` → `hasRole(admin)` = true para cualquier `can`/`canAny`/middleware `can:`. Migración `2026_12_15_000003_sync_admin_roles_all_permissions` asigna todos los permisos existentes a cada rol `admin` (solo datos/pantalla). Al crear un permiso nuevo ya no hace falta migración para el admin, pero sí conviene asignarlo en la misma migración para que Roles lo muestre.
 - Frontend `Roles.jsx`: el rol `admin` se muestra con todos los permisos activos y bloqueados ("El administrador siempre tiene acceso total").
 - Test: `KardexInventarioTest::test_admin_tiene_acceso_aunque_su_rol_no_tenga_el_permiso`.
+
+## Plan personalizado: timbres solo por soporte (2026-12-15)
+- `BillingController::comprarTimbres()` responde 422 ("Tu plan es personalizado. Contacta a soporte para recargar timbres.") si `empresa.plan.tipo === 'manual'`. Esos negocios piden timbres al dueño de EventPOS y se recargan desde superadmin (historial de recargas de plan manual).
+- `MiPlan.jsx`: con plan manual, el cuadro "Timbres adicionales" sigue mostrando el saldo extra pero sin selector ni botón Comprar; muestra el correo de soporte. "Cambiar plan" y "Gestionar suscripción" ya estaban ocultos para planes manuales.
+- Test: `tests/Feature/TimbresPlanManualTest.php`.

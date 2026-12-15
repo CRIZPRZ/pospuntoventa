@@ -292,6 +292,13 @@ class BillingController extends Controller
 
         $empresa = $request->user()->empresa;
 
+        // Plan personalizado: los timbres se piden a soporte y se recargan desde superadmin.
+        if ($empresa->plan?->tipo === 'manual') {
+            return response()->json([
+                'message' => 'Tu plan es personalizado. Contacta a soporte para recargar timbres.',
+            ], 422);
+        }
+
         $precios = [
             50  => ['monto' => 14900, 'label' => '50 timbres CFDI'],   // $149 MXN en centavos
             200 => ['monto' => 54900, 'label' => '200 timbres CFDI'],  // $549 MXN
