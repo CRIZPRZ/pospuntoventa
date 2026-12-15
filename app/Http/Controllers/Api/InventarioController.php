@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Support\Fechas;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use App\Http\Controllers\Controller;
 use App\Models\EntradaMercancia;
@@ -50,8 +51,8 @@ class InventarioController extends Controller
             ->when($request->filled('producto_id'), fn ($q) => $q->where('producto_id', $request->integer('producto_id')))
             ->when($request->filled('tipo'), fn ($q) => $q->where('tipo', $request->tipo))
             ->when($request->filled('user_id'), fn ($q) => $q->where('user_id', $request->integer('user_id')))
-            ->when($request->filled('fecha_inicio'), fn ($q) => $q->where('created_at', '>=', Carbon::parse($request->fecha_inicio)->startOfDay()))
-            ->when($request->filled('fecha_fin'), fn ($q) => $q->where('created_at', '<=', Carbon::parse($request->fecha_fin)->endOfDay()))
+            ->when($request->filled('fecha_inicio'), fn ($q) => $q->where('created_at', '>=', Fechas::inicioDia($request->fecha_inicio)))
+            ->when($request->filled('fecha_fin'), fn ($q) => $q->where('created_at', '<=', Fechas::finDia($request->fecha_fin)))
             ->when($request->filled('categoria_id'), fn ($q) => $q->whereIn('producto_id',
                 Producto::withTrashed()->where('categoria_id', $request->integer('categoria_id'))->select('id')))
             ->when($request->filled('q'), function ($q) use ($request) {

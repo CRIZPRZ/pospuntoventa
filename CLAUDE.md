@@ -393,3 +393,13 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
 - `BillingController::comprarTimbres()` responde 422 ("Tu plan es personalizado. Contacta a soporte para recargar timbres.") si `empresa.plan.tipo === 'manual'`. Esos negocios piden timbres al dueño de EventPOS y se recargan desde superadmin (historial de recargas de plan manual).
 - `MiPlan.jsx`: con plan manual, el cuadro "Timbres adicionales" sigue mostrando el saldo extra pero sin selector ni botón Comprar; muestra el correo de soporte. "Cambiar plan" y "Gestionar suscripción" ya estaban ocultos para planes manuales.
 - Test: `tests/Feature/TimbresPlanManualTest.php`.
+
+## Auditoría de rendimiento y zona horaria (2026-12-16)
+- **Bug resuelto: días en UTC**. `app.timezone` es UTC y los filtros usaban `whereDate('created_at', $fecha)` → una venta de las 7 pm (01:00 UTC del día siguiente) caía en el **corte del día siguiente**, y después de las 6 pm "hoy" ya era mañana. Mismo error en Ventas, Reportes (incluye agrupación por día), Inventario, Pagos a proveedores y la fecha de cotizaciones/pedidos públicos.
+  - Fix: `App\Support\Fechas` (`hoy()`, `inicioDia()`, `finDia()`, `rangoDia()`, `inicioMes()`, `haceDias()`, `sqlDia()` para GROUP BY) con `config('app.business_timezone')` (`APP_BUSINESS_TIMEZONE`, default `America/Mexico_City`). **No usar `whereDate()` ni `now()->toDateString()` para días del negocio**: además de dar el día UTC, `whereDate()` envuelve la columna en `DATE()` y MySQL no usa índices.
+  - Ventas registradas antes del fix no cambian (se guardaban bien en UTC); solo cambia en qué día se muestran.
+- Índices nuevos (`2026_12_16_000001`): `ventas(sucursal_id, created_at)`, `ventas(empresa_id, created_at)`, `cajas(sucursal_id, estado)`, `cajas(sucursal_id, abierta_at)`, `abonos(empresa_id, created_at)`.
+- **Token Sanctum**: actualizaba `last_used_at` en cada petición (1 escritura por clic). `App\Models\PersonalAccessToken` (registrado con `Sanctum::usePersonalAccessTokenModel`) solo lo guarda si pasaron 5 min.
+- **WhatsApp status** (el POS lo consulta cada 15 s por cajero): la respuesta de Baileys se cachea 5 s por `session_key` y solo se escribe en BD (`whatsapp_configs` + `configuraciones`) si algo cambió. Antes reescribía ambas en cada consulta.
+- Tests: `tests/Feature/FechasNegocioTest.php`.
+- Frontend: pantallas con `React.lazy` (paquete inicial 2.6 MB → 830 KB; gzip 688 → 235 KB). Login, Dashboard, POS y Caja siguen en el paquete inicial (uso offline); el service worker precachea todos los `.js`. `vite:preloadError` en `main.jsx` recarga una vez si después de un deploy falta un archivo viejo.

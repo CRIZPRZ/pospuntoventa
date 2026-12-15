@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Laravel\Sanctum\Sanctum;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -17,6 +18,9 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // Token con last_used_at limitado a 1 escritura cada 5 min (ver App\Models\PersonalAccessToken).
+        Sanctum::usePersonalAccessTokenModel(\App\Models\PersonalAccessToken::class);
+
         // El rol 'admin' de cada empresa tiene acceso total, igual que en el frontend
         // (Sidebar/RequirePermission). Sin esto, un admin registrado antes de que existiera
         // un permiso nuevo veía el menú pero el backend le respondía 403.

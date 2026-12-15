@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Support\Fechas;
 use App\Models\Cliente;
 use App\Models\Caja;
 use App\Models\Producto;
@@ -36,11 +37,11 @@ class VentaController extends Controller
         }
 
         if ($request->filled('fecha_inicio')) {
-            $query->whereDate('created_at', '>=', $request->fecha_inicio);
+            $query->where('created_at', '>=', Fechas::inicioDia($request->fecha_inicio));
         }
 
         if ($request->filled('fecha_fin')) {
-            $query->whereDate('created_at', '<=', $request->fecha_fin);
+            $query->where('created_at', '<=', Fechas::finDia($request->fecha_fin));
         }
 
         if ($request->filled('tipo_pago')) {

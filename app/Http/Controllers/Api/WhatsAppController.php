@@ -163,7 +163,9 @@ class WhatsAppController extends Controller
         }
 
         try {
-            $payload = $this->baileys->getStatus($config);
+            // El POS consulta esto cada 15 s por cajero: compartir la respuesta de Node
+            // 5 s entre todos los cajeros del negocio y escribir en BD solo si cambió.
+            $payload = Cache::remember('baileys_status_'.$config->session_key, 5, fn () => $this->baileys->getStatus($config));
             $status = $payload['status'] ?? ($payload['connected'] ?? false ? 'connected' : ($config->status ?: 'disconnected'));
             $patch = [
                 'status' => $status,
@@ -176,9 +178,13 @@ class WhatsAppController extends Controller
                 $patch['display_name'] = $payload['display_name'] ?? $config->display_name;
             }
             if ($status === 'disconnected') {
-                $patch['disconnected_at'] = now();
+                $patch['disconnected_at'] = $config->status === 'disconnected' && $config->disconnected_at ? $config->disconnected_at : now();
             }
-            $config->update($patch);
+            $config->fill($patch);
+            if (! $config->isDirty()) {
+                return response()->json(['status' => $status, 'data' => $payload]);
+            }
+            $config->save();
             $this->savePublicConfig([
                 'status' => $status,
                 'provider' => 'baileys',

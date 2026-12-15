@@ -74,6 +74,9 @@ return [
 
     'timezone' => 'UTC',
 
+    // Zona del negocio: define qué es "hoy" para cortes, reportes y filtros por día (ver App\Support\Fechas).
+    'business_timezone' => env('APP_BUSINESS_TIMEZONE', 'America/Mexico_City'),
+
     /*
     |--------------------------------------------------------------------------
     | Application Locale Configuration

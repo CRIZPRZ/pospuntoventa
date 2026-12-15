@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\Fechas;
 use App\Models\Configuracion;
 use App\Models\Cotizacion;
 use App\Models\Pedido;
@@ -90,7 +91,7 @@ class TicketPublicoController extends Controller
                 'nombre_cliente'   => $locked->nombre_cliente,
                 'vendedor_id'      => $locked->vendedor_id,
                 'cotizacion_id'    => $locked->id,
-                'fecha'            => now()->toDateString(),
+                'fecha'            => Fechas::hoy(),
                 'fecha_entrega'    => $locked->fecha_vencimiento,
                 'subtotal'         => $locked->subtotal,
                 'descuento'        => $locked->descuento,

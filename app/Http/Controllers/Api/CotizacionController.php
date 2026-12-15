@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Support\Fechas;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use App\Models\Cliente;
@@ -279,7 +280,7 @@ class CotizacionController extends Controller
             'nombre_cliente' => $cotizacion->cliente?->nombre ?? $cotizacion->nombre_cliente,
             'email_cliente'  => $cotizacion->email_cliente ?? $cotizacion->cliente?->email,
             'vendedor_id'    => $cotizacion->vendedor_id ?? auth()->id(),
-            'fecha'          => now()->toDateString(),
+            'fecha'          => Fechas::hoy(),
             'fecha_entrega'  => $data['fecha_entrega'] ?? null,
             'status'         => 'pendiente',
             'descuento'      => $cotizacion->descuento,

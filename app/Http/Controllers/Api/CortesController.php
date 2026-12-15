@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Support\Fechas;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -10,14 +11,15 @@ class CortesController extends Controller
 {
     public function hoy(Request $request)
     {
-        $fecha      = $request->get('fecha', now()->format('Y-m-d'));
+        $fecha      = $request->get('fecha') ?: Fechas::hoy();
+        $rango      = Fechas::rangoDia($fecha);
         $cajeroId   = $request->get('cajero_id', $request->get('cajero'));
         $empresaId  = app()->bound('tenant_id')  ? (int) app('tenant_id')  : null;
         $sucursalId = app()->bound('sucursal_id') ? (int) app('sucursal_id') : null;
 
         $query = DB::table('ventas')
             ->join('users', 'ventas.user_id', '=', 'users.id')
-            ->whereDate('ventas.created_at', $fecha)
+            ->whereBetween('ventas.created_at', $rango)
             ->where('ventas.estado', '!=', 'cancelada');
 
         if ($empresaId) {
@@ -34,7 +36,7 @@ class CortesController extends Controller
 
         $pagosQuery = DB::table('pagos')
             ->join('ventas as vp', 'vp.id', '=', 'pagos.venta_id')
-            ->whereDate('vp.created_at', $fecha)
+            ->whereBetween('vp.created_at', $rango)
             ->where('vp.estado', '!=', 'cancelada');
 
         if ($empresaId) {
@@ -56,7 +58,7 @@ class CortesController extends Controller
         $totalTarjeta  = (float) ($pagosPorMetodo['tarjeta'] ?? 0);
         $totalCredito  = (float) ($pagosPorMetodo['credito'] ?? 0);
 
-        $cajaQuery = DB::table('cajas')->whereDate('abierta_at', $fecha);
+        $cajaQuery = DB::table('cajas')->whereBetween('abierta_at', $rango);
         if ($empresaId) {
             $cajaQuery->where('empresa_id', $empresaId);
         }
@@ -70,7 +72,7 @@ class CortesController extends Controller
 
         $fondoInicial = $caja ? (float) $caja->fondo_inicial : 0;
 
-        $abonosQuery = DB::table('abonos')->whereDate('created_at', $fecha);
+        $abonosQuery = DB::table('abonos')->whereBetween('created_at', $rango);
         if ($empresaId) {
             $abonosQuery->where('empresa_id', $empresaId);
         }
@@ -81,7 +83,7 @@ class CortesController extends Controller
 
         $pagosProveedores = 0;
         if (DB::getSchemaBuilder()->hasTable('pagos_proveedores')) {
-            $ppQuery = DB::table('pagos_proveedores')->whereDate('created_at', $fecha);
+            $ppQuery = DB::table('pagos_proveedores')->whereBetween('created_at', $rango);
             if ($empresaId) {
                 $ppQuery->where('empresa_id', $empresaId);
             }
@@ -95,7 +97,7 @@ class CortesController extends Controller
             ->join('ventas as v2', 'v2.id', '=', 'venta_items.venta_id')
             ->join('productos', 'productos.id', '=', 'venta_items.producto_id')
             ->leftJoin('proveedores', 'proveedores.id', '=', 'productos.proveedor_id')
-            ->whereDate('v2.created_at', $fecha)
+            ->whereBetween('v2.created_at', $rango)
             ->where('v2.estado', '!=', 'cancelada');
 
         if ($empresaId) {

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Support\Fechas;
 use App\Models\Venta;
 use App\Models\VentaItem;
 use App\Models\Producto;
@@ -47,8 +48,8 @@ class ReportesController extends Controller
             'categoria_id' => 'nullable|integer',
         ]);
 
-        $inicio     = $request->filled('fecha_inicio') ? Carbon::parse($request->fecha_inicio)->startOfDay() : Carbon::now()->startOfMonth();
-        $fin        = $request->filled('fecha_fin')    ? Carbon::parse($request->fecha_fin)->endOfDay()      : Carbon::now()->endOfDay();
+        $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
+        $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
         $sucursalId = $this->sucursalId($request);
 
         $ventasQ = Venta::whereBetween('created_at', [$inicio, $fin])
@@ -140,8 +141,8 @@ class ReportesController extends Controller
 
         return response()->json([
             'periodo' => [
-                'inicio' => $inicio->format('Y-m-d'),
-                'fin'    => $fin->format('Y-m-d'),
+                'inicio' => $inicio->copy()->setTimezone(Fechas::tz())->format('Y-m-d'),
+                'fin'    => $fin->copy()->setTimezone(Fechas::tz())->format('Y-m-d'),
             ],
             'ventas' => [
                 'total'           => $totalVentas,
@@ -187,8 +188,8 @@ class ReportesController extends Controller
             'categoria_id' => 'nullable|integer',
         ]);
 
-        $inicio     = $request->filled('fecha_inicio') ? Carbon::parse($request->fecha_inicio)->startOfDay() : Carbon::now()->subDays(29)->startOfDay();
-        $fin        = $request->filled('fecha_fin')    ? Carbon::parse($request->fecha_fin)->endOfDay()      : Carbon::now()->endOfDay();
+        $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::haceDias(29);
+        $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
         $sucursalId = $this->sucursalId($request);
         $catIds     = $this->productoIdsCategoria($request);
 
@@ -201,7 +202,7 @@ class ReportesController extends Controller
                   ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
             })
             ->when($catIds !== null, fn ($q) => $q->whereIn('producto_id', $catIds))
-            ->selectRaw('DATE(created_at) as fecha, COUNT(DISTINCT venta_id) as total, SUM(subtotal) as monto, SUM(cantidad) as unidades')
+            ->selectRaw(Fechas::sqlDia('created_at').' as fecha, COUNT(DISTINCT venta_id) as total, SUM(subtotal) as monto, SUM(cantidad) as unidades')
             ->groupBy('fecha')
             ->orderBy('fecha')
             ->get();
@@ -212,7 +213,7 @@ class ReportesController extends Controller
             $totales = Venta::where('estado', '!=', 'cancelada')
                 ->whereBetween('created_at', [$inicio, $fin])
                 ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
-                ->selectRaw('DATE(created_at) as fecha, SUM(total) as monto')
+                ->selectRaw(Fechas::sqlDia('created_at').' as fecha, SUM(total) as monto')
                 ->groupBy('fecha')
                 ->pluck('monto', 'fecha');
             $ventas->each(function ($v) use ($totales) {
@@ -239,8 +240,8 @@ class ReportesController extends Controller
             'categoria_id' => 'nullable|integer',
         ]);
 
-        $inicio     = $request->filled('fecha_inicio') ? Carbon::parse($request->fecha_inicio)->startOfDay() : Carbon::now()->startOfMonth()->startOfDay();
-        $fin        = $request->filled('fecha_fin')    ? Carbon::parse($request->fecha_fin)->endOfDay()      : Carbon::now()->endOfDay();
+        $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
+        $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
         $limite     = $request->integer('limite', 10);
         $sucursalId = $this->sucursalId($request);
         $catIds     = $this->productoIdsCategoria($request);
@@ -299,7 +300,7 @@ class ReportesController extends Controller
                     'ingreso'         => (float) ($v->total_ingreso ?? 0),
                     'precio_promedio' => (float) round($v->precio_promedio ?? $p->precio, 2),
                     'stock'           => (int) $p->stock,
-                    'ultima_venta'    => $v?->ultima_venta ? Carbon::parse($v->ultima_venta)->format('Y-m-d') : null,
+                    'ultima_venta'    => $v?->ultima_venta ? Carbon::parse($v->ultima_venta, 'UTC')->setTimezone(Fechas::tz())->format('Y-m-d') : null,
                 ];
             })
             ->sortByDesc('vendidos')
@@ -314,8 +315,8 @@ class ReportesController extends Controller
             'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
         ]);
 
-        $inicio     = $request->filled('fecha_inicio') ? Carbon::parse($request->fecha_inicio)->startOfDay() : Carbon::now()->startOfMonth()->startOfDay();
-        $fin        = $request->filled('fecha_fin')    ? Carbon::parse($request->fecha_fin)->endOfDay()      : Carbon::now()->endOfDay();
+        $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
+        $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
         $sucursalId = $this->sucursalId($request);
 
         // venta_items no tiene categoria_id (antes esta consulta tronaba con 500):

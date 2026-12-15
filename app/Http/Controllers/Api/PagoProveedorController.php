@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Support\Fechas;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use App\Models\PagoProveedor;
@@ -19,7 +20,7 @@ class PagoProveedorController extends Controller
         );
 
         if ($request->filled('fecha')) {
-            $query->whereDate('created_at', $request->fecha);
+            $query->whereBetween('created_at', Fechas::rangoDia($request->fecha));
         }
 
         if ($request->filled('proveedor_id')) {
