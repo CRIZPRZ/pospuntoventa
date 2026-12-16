@@ -47,6 +47,7 @@ class ConfigFiscalController extends Controller
                 'csd_subido'       => (bool) SuperAdminConfig::get('fiscal_csd_subido'),
                 'csd_vigencia'     => SuperAdminConfig::get('fiscal_csd_vigencia'),
                 'pac_provider'     => SuperAdminConfig::get('fiscal_pac_provider', \App\Services\Pac\PacManager::DEFAULT),
+                'ambiente'         => SuperAdminConfig::get('fiscal_ambiente', 'test') === 'live' ? 'live' : 'test',
             ],
         ]);
     }
@@ -60,7 +61,8 @@ class ConfigFiscalController extends Controller
             'regimen_fiscal' => 'nullable|string|max:10',
             'codigo_postal'  => 'nullable|string|max:10',
             'serie'          => 'nullable|string|max:5',
-            'pac_provider'   => 'nullable|in:' . implode(',', PacManager::PROVIDERS),
+            'pac_provider'   => 'nullable|in:' . implode(',', PacManager::ADMIN_PROVIDERS),
+            'ambiente'       => 'nullable|in:test,live',
         ]);
 
         foreach ($data as $key => $value) {
@@ -186,6 +188,74 @@ class ConfigFiscalController extends Controller
         } catch (\Exception $e) {
             return response()->json(['ok' => false, 'message' => $e->getMessage()], 422);
         }
+    }
+
+    /**
+     * GET /api/superadmin/config-fiscal/fiscor — estado de la conexión con Fiscor:
+     * tokens presentes por ambiente y, si hay token del ambiente activo, GET /me
+     * (emisor, cuenta, saldo). Los tokens viven en el .env, nunca se exponen.
+     */
+    public function fiscor()
+    {
+        $pac = new \App\Services\Pac\FiscorPac();
+        $ambiente = SuperAdminConfig::get('fiscal_ambiente', 'test') === 'live' ? 'live' : 'test';
+        $data = [
+            'url'         => config('services.fiscor.url'),
+            'ambiente'    => $ambiente,
+            'configurado' => ['test' => $pac->configurado('test'), 'live' => $pac->configurado('live')],
+            'origen'      => ['test' => $pac->origenToken('test'), 'live' => $pac->origenToken('live')],
+            'conexion'    => null,
+            'error'       => null,
+        ];
+
+        if ($data['configurado'][$ambiente]) {
+            try {
+                $me = $pac->me($ambiente);
+                $data['conexion'] = [
+                    'sistema'   => $me['integration']['system'] ?? null,
+                    'ambiente'  => $me['integration']['environment'] ?? null,
+                    'emisor'    => $me['issuer']['rfc'] ?? null,
+                    'cuenta'    => $me['account']['name'] ?? null,
+                    'creditos'  => $me['credits']['available'] ?? null,
+                    'max_total' => $me['integration']['limits']['max_total_per_invoice'] ?? null,
+                ];
+            } catch (\Exception $e) {
+                $data['error'] = $e->getMessage();
+            }
+        }
+
+        return response()->json(['data' => $data]);
+    }
+
+    /**
+     * POST /api/superadmin/config-fiscal/fiscor/conectar {api_key}
+     * Prueba la API key contra Fiscor y solo si responde la guarda (cifrada). El ambiente
+     * sale del prefijo (fo_test_/fo_live_). Deja Fiscor como PAC de EventPOS y ese ambiente activo.
+     */
+    public function conectarFiscor(Request $request)
+    {
+        $data = $request->validate(['api_key' => 'required|string|max:200']);
+        $pac = new \App\Services\Pac\FiscorPac();
+
+        try {
+            $r = $pac->conectar($data['api_key']);
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        SuperAdminConfig::set('fiscal_pac_provider', \App\Services\Pac\FiscorPac::KEY);
+        SuperAdminConfig::set('fiscal_ambiente', $r['ambiente']);
+
+        return $this->fiscor();
+    }
+
+    /** DELETE /api/superadmin/config-fiscal/fiscor/{ambiente} — olvida la API key guardada. */
+    public function desconectarFiscor(string $ambiente)
+    {
+        abort_unless(in_array($ambiente, ['test', 'live'], true), 404);
+        (new \App\Services\Pac\FiscorPac())->desconectar($ambiente);
+
+        return $this->fiscor();
     }
 
     /** GET /api/superadmin/config-fiscal/balance — saldo prepago central de CFDI Express. */

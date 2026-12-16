@@ -238,6 +238,18 @@ class VentaController extends Controller
             return response()->json(['message' => 'La venta ya está cancelada'], 422);
         }
 
+        // Venta facturada: primero se cancela el CFDI (motivo 03, la operación no se llevó a
+        // cabo). Si el PAC/SAT no lo acepta, la venta NO se cancela, para no dejar un CFDI
+        // vigente de una venta cancelada.
+        $cfdiStatus = null;
+        if ($venta->cfdi_uuid && $venta->cfdi_pac_id && ! in_array($venta->cfdi_status, ['cancelado', 'cancellation_requested'], true)) {
+            try {
+                $cfdiStatus = app(FacturacionController::class)->cancelarCfdiDeVenta($venta, '03');
+            } catch (\Exception $e) {
+                return response()->json(['message' => 'No se pudo cancelar el CFDI, la venta no se canceló: ' . $e->getMessage()], 422);
+            }
+        }
+
         $venta = DB::transaction(function () use ($venta, $request) {
             $venta->load(['items.producto', 'caja', 'cliente']);
 

@@ -3,11 +3,13 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\EnviarFacturaFiscor;
 use App\Mail\FacturaSuscripcionMail;
 use App\Models\RecargaCredito;
 use App\Models\SuperAdminConfig;
 use App\Models\SuscripcionFactura;
 use App\Services\FacturapiService;
+use App\Services\Pac\FiscorPac;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -47,6 +49,15 @@ class SuscripcionFacturaController extends Controller
         $provider = SuperAdminConfig::get('fiscal_pac_provider', \App\Services\Pac\PacManager::DEFAULT);
         $csdSubido = SuperAdminConfig::get('fiscal_csd_subido');
         $rfc = SuperAdminConfig::get('fiscal_rfc');
+
+        if ($provider === \App\Services\Pac\FiscorPac::KEY) {
+            // Con Fiscor el emisor (RFC, CSD, serie) vive en la cuenta de Fiscor.
+            $ambiente = SuperAdminConfig::get('fiscal_ambiente', 'test') === 'live' ? 'live' : 'test';
+            if (! (new \App\Services\Pac\FiscorPac())->configurado($ambiente)) {
+                abort(422, 'El sistema de facturación no está configurado aún. Contacta al soporte.');
+            }
+            return;
+        }
 
         if (!$rfc) abort(422, 'El sistema de facturación no está configurado aún. Contacta al soporte.');
 
@@ -104,23 +115,23 @@ class SuscripcionFacturaController extends Controller
         // Verificar no facturado ya
         $existente = SuscripcionFactura::where('stripe_invoice_id', $stripeInvoiceId)
             ->where('empresa_id', $empresa->id)
-            ->where('cfdi_status', 'timbrado')
+            ->whereIn('cfdi_status', ['timbrado', \App\Services\Pac\FiscorPac::EN_PROCESO])
             ->first();
 
         if ($existente) {
             return response()->json([
-                'message' => 'Este pago ya tiene CFDI generado',
+                'message' => $existente->cfdi_status === 'timbrado' ? 'Este pago ya tiene CFDI generado' : 'El CFDI de este pago se está timbrando. En unos minutos llega a tu correo.',
                 'factura' => $existente,
             ], 422);
         }
 
         // Validar config fiscal del superadmin
+        $provider = SuperAdminConfig::get('fiscal_pac_provider', \App\Services\Pac\PacManager::DEFAULT);
         $csdSubido = SuperAdminConfig::get('fiscal_csd_subido');
-        if (! $csdSubido) {
+        if (! $csdSubido && $provider !== \App\Services\Pac\FiscorPac::KEY) {
             abort(422, 'El sistema de facturación aún no está disponible. Intenta más tarde.');
         }
 
-        $provider = SuperAdminConfig::get('fiscal_pac_provider', \App\Services\Pac\PacManager::DEFAULT);
         if ($provider !== 'facturapi') {
             return $this->solicitarConPac($empresa, $stripeInvoiceId, $data, $provider);
         }
@@ -263,12 +274,28 @@ class SuscripcionFacturaController extends Controller
             'cfdi_pac_id'       => $pacId,
             'cfdi_pac'          => $provider,
             'cfdi_xml'          => $xml,
-            'cfdi_status'       => 'timbrado',
+            'cfdi_status'       => $result['status'] ?? 'timbrado',
             'receptor'          => $data,
             'monto'             => $monto,
             'moneda'            => 'MXN',
             'concepto'          => $concepto,
         ]);
+
+        if ($factura->cfdi_status !== 'timbrado') {
+            // Fiscor aún timbra: `fiscor:sync` completa el UUID y manda el correo.
+            return response()->json([
+                'message' => 'Tu factura se está timbrando. En unos minutos llega a tu correo.',
+                'factura' => $factura,
+            ]);
+        }
+
+        if ($factura->cfdi_pac === FiscorPac::KEY) {
+            if ($empresa->email) {
+                EnviarFacturaFiscor::dispatch($factura->id, $empresa->email);
+            }
+
+            return response()->json(['message' => 'CFDI generado. Te llegará por correo en un momento.', 'factura' => $factura]);
+        }
 
         try {
             if ($empresa->email) {
@@ -311,6 +338,8 @@ class SuscripcionFacturaController extends Controller
         $empresa = $request->user()->empresa;
         $factura = SuscripcionFactura::where('stripe_invoice_id', $stripeInvoiceId)
             ->where('empresa_id', $empresa->id)
+            ->where(fn ($q) => $q->whereNull('cfdi_status')->orWhere('cfdi_status', '!=', 'error'))
+            ->latest('id')
             ->first();
 
         return response()->json(['data' => $factura]);
@@ -325,6 +354,7 @@ class SuscripcionFacturaController extends Controller
         $factura = SuscripcionFactura::where('stripe_invoice_id', $stripeInvoiceId)
             ->where('empresa_id', $empresa->id)
             ->firstOrFail();
+        if ($factura->cfdi_status === \App\Services\Pac\FiscorPac::EN_PROCESO) abort(409, 'El CFDI se está timbrando; intenta en unos minutos.');
 
         // CFDI Express genera el XML de forma asíncrona: si no se guardó al timbrar, traerlo ahora.
         if (! $factura->cfdi_xml && $factura->cfdi_pac_id && $factura->cfdi_pac !== 'facturapi') {
@@ -349,6 +379,7 @@ class SuscripcionFacturaController extends Controller
         $factura = SuscripcionFactura::where('stripe_invoice_id', $stripeInvoiceId)
             ->where('empresa_id', $empresa->id)
             ->firstOrFail();
+        if ($factura->cfdi_status === \App\Services\Pac\FiscorPac::EN_PROCESO) abort(409, 'El CFDI se está timbrando; intenta en unos minutos.');
 
         if ($factura->cfdi_pac_id && $factura->cfdi_pac && $factura->cfdi_pac !== 'facturapi') {
             $pac = \App\Services\Pac\PacManager::make($factura->cfdi_pac);
@@ -416,6 +447,7 @@ class SuscripcionFacturaController extends Controller
             'tasa_iva'    => 0.16,
             'metodo_pago' => 'PUE',
             'forma_pago'  => '03',
+            'referencia'  => 'manual-'.$empresa->id.'-'.strtolower((string) \Illuminate\Support\Str::ulid()),
             'emisor'      => $ctx,
             'receptor'    => [
                 'es_publico'     => false,
@@ -455,12 +487,28 @@ class SuscripcionFacturaController extends Controller
             'cfdi_pac_id'       => $pacId,
             'cfdi_pac'          => $provider,
             'cfdi_xml'          => $xml,
-            'cfdi_status'       => 'timbrado',
+            'cfdi_status'       => $result['status'] ?? 'timbrado',
             'receptor'          => $data['receptor'],
             'monto'             => (float) $data['monto'],
             'moneda'            => 'MXN',
             'concepto'          => $data['concepto'],
         ]);
+
+        if ($factura->cfdi_status !== 'timbrado') {
+            return response()->json([
+                'message' => 'Registrada en Fiscor; se está timbrando. Se enviará a '.$data['receptor']['email'].' en cuanto tenga UUID.',
+                'factura' => $factura,
+            ]);
+        }
+
+        if ($factura->cfdi_pac === FiscorPac::KEY) {
+            EnviarFacturaFiscor::dispatch($factura->id, $data['receptor']['email']);
+
+            return response()->json([
+                'message' => 'CFDI generado. El XML y PDF se envían a '.$data['receptor']['email'].' en un momento.',
+                'factura' => $factura,
+            ]);
+        }
 
         try {
             $ctxPdf  = array_merge($ctx, ['cfdi_xml' => $xml]);
@@ -499,6 +547,7 @@ class SuscripcionFacturaController extends Controller
     /** GET /api/superadmin/facturas/{factura}/xml */
     public function downloadXmlSuperAdmin(SuscripcionFactura $factura)
     {
+        if ($factura->cfdi_status === \App\Services\Pac\FiscorPac::EN_PROCESO) abort(409, 'El CFDI se está timbrando; intenta en unos minutos.');
         $xml = $factura->cfdi_xml;
         if (!$xml && $factura->cfdi_pac_id) {
             $pac = \App\Services\Pac\PacManager::make($factura->cfdi_pac ?? 'sw_sapiens');
@@ -514,6 +563,7 @@ class SuscripcionFacturaController extends Controller
     /** GET /api/superadmin/facturas/{factura}/pdf */
     public function downloadPdfSuperAdmin(SuscripcionFactura $factura)
     {
+        if ($factura->cfdi_status === \App\Services\Pac\FiscorPac::EN_PROCESO) abort(409, 'El CFDI se está timbrando; intenta en unos minutos.');
         $pac = \App\Services\Pac\PacManager::make($factura->cfdi_pac ?? 'sw_sapiens');
         $ctx = array_merge($this->superAdminCtx(), ['cfdi_xml' => $factura->cfdi_xml]);
         $pdf = $pac->descargarPdf($ctx, $factura->cfdi_pac_id);
@@ -569,6 +619,7 @@ class SuscripcionFacturaController extends Controller
             'tasa_iva'    => 0.16,
             'metodo_pago' => 'PUE',
             'forma_pago'  => '03',
+            'referencia'  => 'recarga-'.$recarga->id,
             'emisor'      => $ctx,
             'receptor'    => [
                 'es_publico'     => false,
@@ -608,7 +659,7 @@ class SuscripcionFacturaController extends Controller
             'cfdi_pac_id'       => $pacId,
             'cfdi_pac'          => $provider,
             'cfdi_xml'          => $xml,
-            'cfdi_status'       => 'timbrado',
+            'cfdi_status'       => $result['status'] ?? 'timbrado',
             'receptor'          => $data['receptor'],
             'monto'             => $precioConIva,
             'moneda'            => 'MXN',
@@ -619,6 +670,24 @@ class SuscripcionFacturaController extends Controller
 
         // Guardar datos_facturacion para próximas facturas
         $recarga->empresa->update(['datos_facturacion' => $data['receptor']]);
+
+        if ($factura->cfdi_status !== 'timbrado') {
+            return response()->json([
+                'message' => 'Registrada en Fiscor; se está timbrando. Se enviará a '.$data['receptor']['email'].' en cuanto tenga UUID.',
+                'factura' => $factura,
+                'recarga' => $recarga->fresh('factura'),
+            ]);
+        }
+
+        if ($factura->cfdi_pac === FiscorPac::KEY) {
+            EnviarFacturaFiscor::dispatch($factura->id, $data['receptor']['email']);
+
+            return response()->json([
+                'message' => 'CFDI generado. El XML y PDF se envían a '.$data['receptor']['email'].' en un momento.',
+                'factura' => $factura,
+                'recarga' => $recarga->fresh('factura'),
+            ]);
+        }
 
         try {
             $ctxPdf = array_merge($ctx, ['cfdi_xml' => $xml]);
@@ -642,8 +711,15 @@ class SuscripcionFacturaController extends Controller
     {
         $email = $request->input('email', $factura->receptor['email'] ?? null);
         if (!$email) abort(422, 'Email requerido');
+        if ($factura->cfdi_status !== 'timbrado') abort(422, 'El CFDI todavía no está timbrado.');
 
-        $pac    = \App\Services\Pac\PacManager::make($factura->cfdi_pac ?? 'sw_sapiens');
+        if ($factura->cfdi_pac === FiscorPac::KEY) {
+            EnviarFacturaFiscor::dispatch($factura->id, $email);
+
+            return response()->json(['message' => 'CFDI reenviado a ' . $email]);
+        }
+
+        $pac    =\App\Services\Pac\PacManager::make($factura->cfdi_pac ?? 'sw_sapiens');
         $ctx    = array_merge($this->superAdminCtx(), ['cfdi_xml' => $factura->cfdi_xml]);
         $pdfRaw = $pac->descargarPdf($ctx, $factura->cfdi_pac_id);
         $pdfB64 = base64_encode($pdfRaw);

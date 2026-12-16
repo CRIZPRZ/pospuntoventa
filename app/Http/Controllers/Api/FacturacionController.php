@@ -336,12 +336,89 @@ class FacturacionController extends Controller
         }
     }
 
+    // ─── Fiscor del negocio ──────────────────────────────────────────────────
+
+    /** GET /api/facturacion/fiscor — estado de la cuenta de Fiscor conectada. */
+    public function fiscorEstado()
+    {
+        $empresa = $this->empresa();
+        $pac     = new \App\Services\Pac\FiscorPac($empresa);
+        $ambiente = $pac->ambienteEmpresa();
+
+        $data = [
+            'activo'    => $empresa?->pac_provider === \App\Services\Pac\FiscorPac::KEY,
+            'conectado' => $ambiente !== null,
+            'ambiente'  => $ambiente,
+            'conexion'  => null,
+            'error'     => null,
+        ];
+
+        if ($ambiente) {
+            try {
+                $me = $pac->me($ambiente);
+                $data['conexion'] = [
+                    'emisor'   => $me['issuer']['rfc'] ?? null,
+                    'cuenta'   => $me['account']['name'] ?? null,
+                    'creditos' => $me['credits']['available'] ?? null,
+                    'ambiente' => $me['integration']['environment'] ?? $ambiente,
+                    'serie'    => $me['config']['series'] ?? null,
+                ];
+                $cap = $me['capabilities'] ?? [];
+                // La UI decide qué ofrecer según lo que la key de Fiscor puede hacer.
+                $data['contrato']   = $me['contract'] ?? null;
+                $data['puede'] = [
+                    'facturar_ventas' => ($me['contract'] ?? null) === '1.2',
+                    'publico_general' => (bool) ($cap['public_receiver']['enabled'] ?? false),
+                    'personas_morales'=> (bool) ($cap['moral_receivers'] ?? false),
+                    'extranjeros'     => (bool) ($cap['foreign_receivers'] ?? false),
+                    'cancelar'        => (bool) ($cap['cancel'] ?? false),
+                    'retenciones'     => $cap['retentions']['to_moral'] ?? null,
+                    'formas_pago'     => $cap['payment_forms'] ?? ($me['config']['payment_forms'] ?? []),
+                ];
+            } catch (\Exception $e) {
+                $data['error'] = $e->getMessage();
+            }
+        }
+
+        return response()->json(['data' => $data]);
+    }
+
+    /** POST /api/facturacion/fiscor {api_key} — prueba la key con Fiscor y solo si responde la guarda. */
+    public function fiscorConectar(Request $request)
+    {
+        $empresa = $this->empresa();
+        abort_unless($empresa?->pac_provider === \App\Services\Pac\FiscorPac::KEY, 422, 'Tu negocio no factura con Fiscor.');
+        $data = $request->validate(['api_key' => 'required|string|max:200']);
+
+        try {
+            (new \App\Services\Pac\FiscorPac($empresa))->conectar($data['api_key']);
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return $this->fiscorEstado();
+    }
+
+    /** DELETE /api/facturacion/fiscor — olvida la API key del negocio. */
+    public function fiscorDesconectar()
+    {
+        $empresa = $this->empresa();
+        if ($empresa) {
+            (new \App\Services\Pac\FiscorPac($empresa))->desconectar('live');
+        }
+
+        return $this->fiscorEstado();
+    }
+
     // ─── Facturación ─────────────────────────────────────────────────────────
 
     public function facturar(Request $request, Venta $venta)
     {
         if ($venta->cfdi_uuid) {
             return response()->json(['message' => 'Esta venta ya tiene CFDI', 'cfdi_uuid' => $venta->cfdi_uuid], 422);
+        }
+        if ($venta->cfdi_status === \App\Services\Pac\FiscorPac::EN_PROCESO) {
+            return response()->json(['message' => 'Fiscor ya está timbrando la factura de esta venta. Aparecerá en unos minutos.'], 422);
         }
 
         if ($venta->estado === 'cancelada') {
@@ -351,12 +428,18 @@ class FacturacionController extends Controller
         $config      = $this->getConfig();
         $facturacion = $config['facturacion'] ?? [];
 
-        if (empty($facturacion['csd_subido'])) {
+        $pac = $this->pac();
+        // Fiscor: emisor y CSD viven en la cuenta de Fiscor del negocio, no en EventPOS.
+        $esFiscor = $pac->key() === \App\Services\Pac\FiscorPac::KEY;
+
+        if ($esFiscor && ! $pac->ambienteEmpresa()) {
+            return response()->json(['message' => 'Conecta tu cuenta de Fiscor antes de facturar (Configuración → Facturación)'], 422);
+        }
+        if (! $esFiscor && empty($facturacion['csd_subido'])) {
             return response()->json(['message' => 'Sube el CSD antes de facturar (Configuración → Facturación)'], 422);
         }
 
         // Facturapi: requiere org key
-        $pac = $this->pac();
         if ($pac->key() === 'facturapi' && !$this->orgKey()) {
             return response()->json(['message' => 'La facturación no está configurada. Ve a Configuración → Facturación.'], 422);
         }
@@ -369,8 +452,11 @@ class FacturacionController extends Controller
         $usarCredito     = false;
         $costoTimbre     = 0;
         $isSuperadmin    = $request->user()->is_superadmin;
+        // Con Fiscor el negocio paga sus timbres en su cuenta de Fiscor: no consume
+        // la cuota del plan ni el crédito de EventPOS.
+        $cobraTimbre     = !$isSuperadmin && !$esFiscor;
 
-        if (!$isSuperadmin) {
+        if ($cobraTimbre) {
             try {
                 DB::transaction(function () use ($request, &$usarExtra, &$usarCredito, &$costoTimbre) {
                     $empresa = \App\Models\Empresa::lockForUpdate()->find($this->empresaId());
@@ -426,18 +512,37 @@ class FacturacionController extends Controller
         try {
             $invoice     = $this->buildNormalizedInvoice($venta, $config, $receptor);
             $ctx         = $this->emisorCtx();
+
+            // Correo del cliente: con Fiscor lo manda Fiscor al timbrar (XML + PDF).
+            $emailDestinatario = null;
+            $clienteIdReceptor = $receptor['cliente_id'] ?? null;
+            if ($clienteIdReceptor) {
+                $emailDestinatario = \App\Models\Cliente::find($clienteIdReceptor)?->email;
+            }
+            if (!$emailDestinatario) $emailDestinatario = $venta->cliente?->email;
+            if (!$emailDestinatario && !empty($receptor['email'])) $emailDestinatario = $receptor['email'];
+            if ($emailDestinatario && !empty($receptor)) $receptor['email'] = $emailDestinatario;
+
+            if ($esFiscor) {
+                $invoice['forma_pago']         = $this->formaPagoFiscor($venta);
+                $invoice['referencia_externa'] = 'venta-' . $venta->id;
+                $invoice['fecha_pago']         = $venta->created_at?->toIso8601String();
+                $invoice['email']              = $emailDestinatario;
+            }
+
             $result      = $pac->crearFactura($ctx, $invoice);
 
             $uuid  = $result['uuid']   ?? null;
             $pacId = $result['pac_id'] ?? null;
             $xml   = $result['xml']    ?? null;
+            $enProceso = ($result['status'] ?? null) === \App\Services\Pac\FiscorPac::EN_PROCESO;
 
             $updateData = [
                 'cfdi_uuid'     => $uuid,
                 'cfdi_pac_id'   => $pacId,
                 'cfdi_pac'      => $pac->key(),
                 'cfdi_xml'      => $xml,
-                'cfdi_status'   => 'timbrado',
+                'cfdi_status'   => $enProceso ? \App\Services\Pac\FiscorPac::EN_PROCESO : 'timbrado',
                 'cfdi_receptor' => $receptor ?: null,
             ];
 
@@ -450,7 +555,7 @@ class FacturacionController extends Controller
             $venta->update($updateData);
 
             // Registrar consumo de timbre (solo tras timbrado exitoso)
-            if (!$isSuperadmin) {
+            if ($cobraTimbre) {
                 \App\Models\TimbreConsumo::create([
                     'empresa_id'  => $this->empresaId(),
                     'sucursal_id' => $venta->sucursal_id,
@@ -470,17 +575,23 @@ class FacturacionController extends Controller
                 }
             }
 
-            // ── Email ─────────────────────────────────────────────────────────
-            $emailDestinatario = null;
-            $clienteIdReceptor = $receptor['cliente_id'] ?? null;
-            if ($clienteIdReceptor) {
-                $clienteReceptor   = \App\Models\Cliente::find($clienteIdReceptor);
-                $emailDestinatario = $clienteReceptor?->email;
+            if ($esFiscor) {
+                return response()->json([
+                    'message'       => $enProceso
+                        ? 'Fiscor está timbrando la factura. Aparecerá en unos minutos' . ($emailDestinatario ? " y llegará a {$emailDestinatario}." : '.')
+                        : 'CFDI generado',
+                    'cfdi_uuid'     => $uuid,
+                    'cfdi_status'   => $updateData['cfdi_status'],
+                    'email_enviado' => (bool) $emailDestinatario,
+                    'email_destino' => $emailDestinatario,
+                    'email_error'   => null,
+                    // Con retenciones (cliente persona moral) el total del CFDI es menor a lo cobrado.
+                    'cfdi_total'    => $result['total'] ?? null,
+                    'cfdi_retenido' => $result['retenido'] ?? null,
+                ]);
             }
-            if (!$emailDestinatario) $emailDestinatario = $venta->cliente?->email;
-            if (!$emailDestinatario && !empty($receptor['email'])) $emailDestinatario = $receptor['email'];
-            if ($emailDestinatario && !empty($receptor)) $receptor['email'] = $emailDestinatario;
 
+            // ── Email ─────────────────────────────────────────────────────────
             $emailEnviado = false;
             $emailError   = null;
 
@@ -523,7 +634,7 @@ class FacturacionController extends Controller
         // Si no está en DB, intentar obtener del PAC en tiempo real.
         if (!$xml && $venta->cfdi_pac_id) {
             try {
-                $pac = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?? 'facturama');
+                $pac = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?? 'facturama', $venta->empresa);
                 $xml = $pac->descargarXml($this->emisorCtx(), $venta->cfdi_pac_id);
                 // Guardar para futuros requests.
                 $venta->update(['cfdi_xml' => $xml]);
@@ -548,7 +659,7 @@ class FacturacionController extends Controller
             return response()->json(['message' => 'Sin CFDI'], 404);
         }
 
-        $pac = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?? 'facturama');
+        $pac = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?? 'facturama', $venta->empresa);
         $ctx = array_merge($this->emisorCtx(), ['cfdi_xml' => $venta->cfdi_xml]);
 
         try {
@@ -582,7 +693,7 @@ class FacturacionController extends Controller
 
         $pdfContent = null;
         if ($venta->cfdi_pac_id) {
-            $pacReenvio = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?? 'facturama');
+            $pacReenvio = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?? 'facturama', $venta->empresa);
             try { $pdfContent = $pacReenvio->descargarPdf(array_merge($this->emisorCtx(), ['cfdi_xml' => $venta->cfdi_xml]), $venta->cfdi_pac_id); } catch (\Exception $e) {}
         }
 
@@ -724,6 +835,8 @@ class FacturacionController extends Controller
                 'unidad'         => 'Pieza',
                 'precio_con_iva' => $cantidad > 0 ? round($importes[$i] / $cantidad, 6) : 0,
                 'cantidad'       => $cantidad,
+                // Importe cobrado de la partida con IVA (Fiscor lo usa tal cual, sin redondeos).
+                'importe'        => round((float) $importes[$i], 2),
                 'codigo'         => $item->producto?->codigo_barras ?? '',
             ];
         })
@@ -786,27 +899,34 @@ class FacturacionController extends Controller
             return response()->json(['message' => 'El CFDI ya está cancelado'], 422);
         }
 
-        $pac    = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?? 'facturama');
-        $ctx    = array_merge($this->emisorCtx(), ['cfdi_xml' => $venta->cfdi_xml]);
-        $motivo = $request->input('motivo', '02');
-        $uuidRel= $request->input('uuid_relacionado');
-
         try {
-            $result = $pac->cancelarFactura($ctx, $venta->cfdi_pac_id, $motivo, $uuidRel);
-
-            // CFDI Express responde cancel_pending cuando el SAT aún no confirma
-            // (ej. requiere aceptación del receptor).
-            if (($result['status'] ?? null) === 'cancel_pending') {
-                $venta->update(['cfdi_status' => 'cancellation_requested']);
-                return response()->json(['message' => 'Cancelación solicitada. El SAT la confirmará en las próximas horas.']);
-            }
-
-            $venta->update(['cfdi_status' => 'cancelado']);
-
-            return response()->json(['message' => 'CFDI cancelado correctamente']);
+            $status = $this->cancelarCfdiDeVenta($venta, $request->input('motivo', '02'), $request->input('uuid_relacionado'));
         } catch (\Exception $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
+
+        return response()->json(['message' => $status === 'cancellation_requested'
+            ? 'Cancelación solicitada. El SAT la confirmará en las próximas horas.'
+            : 'CFDI cancelado correctamente']);
+    }
+
+    /**
+     * Cancela el CFDI de la venta con el PAC que lo emitió y actualiza `cfdi_status`.
+     * Devuelve 'cancelado' o 'cancellation_requested' (el receptor debe aceptar en el SAT).
+     * Lo usa también VentaController@cancelar: cancelar una venta facturada cancela su CFDI.
+     */
+    public function cancelarCfdiDeVenta(Venta $venta, string $motivo, ?string $uuidRel = null): string
+    {
+        $pac    = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?? 'facturama', $venta->empresa);
+        $ctx    = array_merge($this->emisorCtx(), ['cfdi_xml' => $venta->cfdi_xml]);
+        $result = $pac->cancelarFactura($ctx, $venta->cfdi_pac_id, $motivo, $uuidRel);
+
+        // CFDI Express / Fiscor responden cancel_pending cuando el SAT aún no confirma
+        // (ej. requiere aceptación del receptor).
+        $status = ($result['status'] ?? null) === 'cancel_pending' ? 'cancellation_requested' : 'cancelado';
+        $venta->update(['cfdi_status' => $status]);
+
+        return $status;
     }
 
     public function enviarCfdiWhatsApp(Request $request, Venta $venta)
@@ -899,7 +1019,7 @@ class FacturacionController extends Controller
             ->firstOrFail();
 
         // Siempre el PAC que emitió el CFDI, aunque la empresa haya cambiado de PAC después.
-        $pac = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?: $venta->empresa?->pac_provider);
+        $pac = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?: $venta->empresa?->pac_provider, $venta->empresa);
         $ctx = ['cfdi_xml' => $venta->cfdi_xml, 'empresa' => $venta->empresa];
 
         $pdf = $pac->descargarPdf($ctx, $venta->cfdi_pac_id);
@@ -928,7 +1048,7 @@ class FacturacionController extends Controller
             ->firstOrFail();
 
         // Siempre el PAC que emitió el CFDI, aunque la empresa haya cambiado de PAC después.
-        $pac = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?: $venta->empresa?->pac_provider);
+        $pac = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?: $venta->empresa?->pac_provider, $venta->empresa);
         $ctx = ['cfdi_xml' => $venta->cfdi_xml, 'empresa' => $venta->empresa];
         $pdf = $pac->descargarPdf($ctx, $venta->cfdi_pac_id);
 
@@ -953,7 +1073,7 @@ class FacturacionController extends Controller
         }
 
         // Siempre el PAC que emitió el CFDI, aunque la empresa haya cambiado de PAC después.
-        $pac = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?: $venta->empresa?->pac_provider);
+        $pac = \App\Services\Pac\PacManager::make($venta->cfdi_pac ?: $venta->empresa?->pac_provider, $venta->empresa);
         $ctx = ['empresa' => $venta->empresa];
         $xml = $pac->descargarXml($ctx, $venta->cfdi_pac_id);
 
@@ -961,6 +1081,30 @@ class FacturacionController extends Controller
             'Content-Type'        => 'application/xml',
             'Content-Disposition' => 'attachment; filename="' . $venta->cfdi_uuid . '.xml"',
         ]);
+    }
+
+    /**
+     * c_FormaPago real para Fiscor (PUE: 99 no se acepta). Venta mixta: el método con
+     * mayor monto (el SAT pide una sola forma: la de mayor importe). Crédito → '99'
+     * (FiscorPac lo rechaza con un mensaje claro: requiere PPD).
+     */
+    private function formaPagoFiscor(Venta $venta): string
+    {
+        $tipo = $venta->tipo_pago;
+        if ($tipo === 'mixto') {
+            $tipo = \App\Models\Pago::where('venta_id', $venta->id)
+                ->selectRaw('metodo, SUM(monto) as total')
+                ->groupBy('metodo')
+                ->orderByDesc('total')
+                ->value('metodo') ?? 'efectivo';
+        }
+
+        return match ($tipo) {
+            'efectivo'      => '01',
+            'transferencia' => '03',
+            'tarjeta'       => '04',
+            default         => '99',
+        };
     }
 
     private function mapFormaPago(string $tipo): string

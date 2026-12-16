@@ -21,7 +21,11 @@ class Empresa extends Model
     protected $casts = [
         'plan_vigente_hasta'  => 'datetime',
         'datos_facturacion'   => 'array',
+        // API key de Fiscor del negocio: cifrada en BD y nunca en las respuestas JSON.
+        'fiscor_token'        => 'encrypted',
     ];
+
+    protected $hidden = ['fiscor_token'];
 
     public static function generarSlug(string $nombre): string
     {

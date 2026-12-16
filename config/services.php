@@ -47,6 +47,16 @@ return [
         'live_key' => env('CFDI_EXPRESS_LIVE_KEY'),
     ],
 
+    // Fiscor (API privada de integración v1). Cada token está ligado a un emisor,
+    // una cuenta y un ambiente; el prefijo fo_test_/fo_live_ dice cuál. Solo se usa
+    // para las facturas de EventPOS (superadmin) con fiscal_pac_provider = fiscor.
+    'fiscor' => [
+        'url'        => env('FISCOR_URL', 'https://fiscor.com.mx'),
+        'test_token' => env('FISCOR_TEST_TOKEN'),
+        'live_token' => env('FISCOR_LIVE_TOKEN'),
+        'timeout'    => (int) env('FISCOR_TIMEOUT', 20),
+    ],
+
     'facturama' => [
         'user'     => env('FACTURAMA_USER'),
         'password' => env('FACTURAMA_PASSWORD'),

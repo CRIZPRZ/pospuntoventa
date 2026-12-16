@@ -10,6 +10,9 @@ Artisan::command('inspire', function () {
 
 Schedule::command('ml:refresh-token')->hourly();
 
+// Facturas de EventPOS que Fiscor sigue timbrando: guardar UUID/XML y mandar correo.
+Schedule::command('fiscor:sync')->everyMinute()->withoutOverlapping(5);
+
 // Vencer cotizaciones cuya fecha_vencimiento ya pasó
 Schedule::call(function () {
     \App\Models\Cotizacion::withoutGlobalScopes()

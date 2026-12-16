@@ -327,6 +327,9 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::post('reset',           [FacturacionController::class, 'reset']);
         Route::post('actualizar-legal', [FacturacionController::class, 'actualizarLegal']);
         Route::post('confirmar-csd',    [FacturacionController::class, 'confirmarCsd']);
+        Route::get('fiscor',    [FacturacionController::class, 'fiscorEstado']);
+        Route::post('fiscor',   [FacturacionController::class, 'fiscorConectar'])->middleware('throttle:10,1');
+        Route::delete('fiscor', [FacturacionController::class, 'fiscorDesconectar']);
     });
     Route::middleware('can:gestionar facturacion')->group(function () {
         Route::post('ventas/{venta}/facturar',        [FacturacionController::class, 'facturar']);
@@ -418,6 +421,9 @@ Route::middleware(['auth:sanctum', 'superadmin'])->prefix('superadmin')->group(f
     Route::post('config-fiscal/upload-csd', [SuperAdminConfigFiscalController::class, 'uploadCsd']);
     Route::post('config-fiscal/test', [SuperAdminConfigFiscalController::class, 'test']);
     Route::get('config-fiscal/balance', [SuperAdminConfigFiscalController::class, 'balance']);
+    Route::get('config-fiscal/fiscor', [SuperAdminConfigFiscalController::class, 'fiscor']);
+    Route::post('config-fiscal/fiscor/conectar', [SuperAdminConfigFiscalController::class, 'conectarFiscor'])->middleware('throttle:10,1');
+    Route::delete('config-fiscal/fiscor/{ambiente}', [SuperAdminConfigFiscalController::class, 'desconectarFiscor']);
     Route::delete('config-fiscal/reset', [SuperAdminConfigFiscalController::class, 'reset']);
 
     // Planes CRUD

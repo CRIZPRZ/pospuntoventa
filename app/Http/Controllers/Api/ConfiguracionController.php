@@ -54,6 +54,7 @@ class ConfiguracionController extends Controller
     {
         $config = $this->mergedConfig();
         $config = $this->attachWhatsAppConfig($config);
+        $config = $this->attachFacturacionEstado($config);
         $config['empresa']['logo_url'] = $this->logoUrl();
 
         return response()->json($config);
@@ -79,6 +80,11 @@ class ConfiguracionController extends Controller
             'loyalty.puntos_otorgados'=> ['sometimes', 'integer', 'min:1'],
             'loyalty.valor_punto'     => ['sometimes', 'numeric', 'min:0'],
         ]);
+
+        // Campos calculados (attachFacturacionEstado): nunca se guardan.
+        if (isset($data['facturacion']) && is_array($data['facturacion'])) {
+            unset($data['facturacion']['pac'], $data['facturacion']['lista']);
+        }
 
         $empresaData   = array_intersect_key($data, array_flip(EMPRESA_SECTIONS));
         $sucursalData  = array_intersect_key($data, array_flip(SUCURSAL_SECTIONS));
@@ -123,6 +129,7 @@ class ConfiguracionController extends Controller
 
         $config = $this->mergedConfig();
         $config = $this->attachWhatsAppConfig($config);
+        $config = $this->attachFacturacionEstado($config);
         $config['empresa']['logo_url'] = $this->logoUrl();
 
         return response()->json($config);
@@ -233,6 +240,24 @@ class ConfiguracionController extends Controller
         $sucursal = $this->sucursalConfig();
 
         return array_replace_recursive($empresa, $sucursal);
+    }
+
+    /**
+     * `facturacion.pac` y `facturacion.lista` (calculados, no se guardan): el POS y Ventas
+     * muestran "Generar CFDI" si `activa && lista`. Con Fiscor el CSD vive en la cuenta de
+     * Fiscor del negocio, así que "lista" = API key conectada; con los demás PAC = CSD subido.
+     */
+    private function attachFacturacionEstado(array $config): array
+    {
+        $empresa = \App\Models\Empresa::find($this->empresaId());
+        $pac = $empresa?->pac_provider ?: \App\Services\Pac\PacManager::DEFAULT;
+        $config['facturacion'] = (array) ($config['facturacion'] ?? []);
+        $config['facturacion']['pac'] = $pac;
+        $config['facturacion']['lista'] = $pac === \App\Services\Pac\FiscorPac::KEY
+            ? (new \App\Services\Pac\FiscorPac($empresa))->ambienteEmpresa() !== null
+            : ! empty($config['facturacion']['csd_subido']);
+
+        return $config;
     }
 
     private function attachWhatsAppConfig(array $config): array

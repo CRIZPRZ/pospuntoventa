@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Models\Venta;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
+use App\Support\Fechas;
 use Tests\TestCase;
 
 /**
@@ -62,7 +63,7 @@ class ReportesCategoriaTest extends TestCase
 
     private function llamar(string $metodo, array $params = []): mixed
     {
-        $base = ['fecha_inicio' => now()->toDateString(), 'fecha_fin' => now()->toDateString()];
+        $base = ['fecha_inicio' => Fechas::hoy(), 'fecha_fin' => Fechas::hoy()]; // día del negocio, no UTC
         $res  = app(ReportesController::class)->{$metodo}(Request::create('/x', 'GET', $base + $params));
         return $res->getData(true);
     }
