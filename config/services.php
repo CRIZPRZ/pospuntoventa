@@ -39,6 +39,19 @@ return [
         'user_key' => env('FACTURAPI_USER_KEY'),
     ],
 
+    // Lectura de tickets de proveedor con IA (Inventario → Surtir desde foto).
+    // TICKET_IA_PROVIDER elige el lector; hoy solo 'gemini'.
+    'ticket_ia' => [
+        'provider' => env('TICKET_IA_PROVIDER', 'gemini'),
+    ],
+    'gemini' => [
+        'key'     => env('GEMINI_API_KEY'),
+        'model'   => env('GEMINI_MODEL', 'gemini-flash-lite-latest'),
+        'url'     => env('GEMINI_URL', 'https://generativelanguage.googleapis.com/v1beta'),
+        'timeout' => (int) env('GEMINI_TIMEOUT', 50),
+        'thinking' => env('GEMINI_THINKING', 'minimal'),
+    ],
+
     // PAC por defecto. El modo (test|live) es global del servidor.
     'cfdi_express' => [
         'url'      => env('CFDI_EXPRESS_URL', 'https://api.cfdi.express'),

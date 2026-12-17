@@ -85,6 +85,9 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     // Surtir stock: 'registrar entradas' O 'gestionar productos' (se valida en el controlador).
     Route::post('productos/{producto}/agregar-stock', [ProductoController::class, 'agregarStock']);
     Route::post('inventario/entradas', [InventarioController::class, 'registrarEntrada']);
+    // Surtir desde la foto del ticket del proveedor (lectura con IA + revisión).
+    Route::post('inventario/ticket/leer', [\App\Http\Controllers\Api\TicketCompraController::class, 'leer'])->middleware('throttle:ticket-ia');
+    Route::post('inventario/ticket/confirmar', [\App\Http\Controllers\Api\TicketCompraController::class, 'confirmar']);
 
     // Kardex
     Route::middleware('can:ver inventario')->group(function () {

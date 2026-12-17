@@ -13,7 +13,10 @@ class AppServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        //
+        // Lector de tickets de proveedor con IA; se elige con TICKET_IA_PROVIDER.
+        $this->app->bind(\App\Services\TicketIa\LectorTicket::class, fn () => match (config('services.ticket_ia.provider')) {
+            default => new \App\Services\TicketIa\GeminiLectorTicket(),
+        });
     }
 
     public function boot(): void
@@ -26,6 +29,15 @@ class AppServiceProvider extends ServiceProvider
         // un permiso nuevo veía el menú pero el backend le respondía 403.
         Gate::before(function ($user) {
             return method_exists($user, 'hasRole') && $user->hasRole('admin') ? true : null;
+        });
+
+        // Lectura de tickets con IA: cuida la cuota (gratis) de la API por negocio.
+        RateLimiter::for('ticket-ia', function (Request $request) {
+            $key = 'empresa:' . ($request->user()?->empresa_id ?? $request->ip());
+            return [
+                Limit::perMinute(6)->by($key)->response(fn () => response()->json(['message' => 'Espera un minuto antes de leer otro ticket.'], 429)),
+                Limit::perDay(60)->by($key)->response(fn () => response()->json(['message' => 'Se alcanzó el límite de tickets leídos por hoy.'], 429)),
+            ];
         });
 
         RateLimiter::for('register', function (Request $request) {
