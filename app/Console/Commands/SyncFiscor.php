@@ -83,6 +83,29 @@ class SyncFiscor extends Command
     {
         $pac = new FiscorPac();
 
+        // Cancelaciones pendientes (el receptor debe aceptar en el SAT): cada 15 min.
+        SuscripcionFactura::query()
+            ->where('cfdi_pac', FiscorPac::KEY)
+            ->where('cfdi_status', 'cancellation_requested')
+            ->whereNotNull('cfdi_pac_id')
+            ->where('updated_at', '<', now()->subMinutes(15))
+            ->limit(50)
+            ->get()
+            ->each(function (SuscripcionFactura $factura) use ($pac) {
+                try {
+                    $fiscal = $pac->estado($factura->cfdi_pac_id, conXml: false)['fiscal'];
+                } catch (\Throwable $e) {
+                    $factura->touch();
+
+                    return;
+                }
+                match ($fiscal) {
+                    'cancelled' => $factura->update(['cfdi_status' => 'cancelado']),
+                    'active'    => $factura->update(['cfdi_status' => 'timbrado']),
+                    default     => $factura->touch(),
+                };
+            });
+
         SuscripcionFactura::with('empresa')
             ->where('cfdi_pac', FiscorPac::KEY)
             ->where('cfdi_status', FiscorPac::EN_PROCESO)

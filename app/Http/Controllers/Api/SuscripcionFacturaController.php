@@ -430,7 +430,28 @@ class SuscripcionFacturaController extends Controller
             'receptor.regimen_fiscal' => 'required|string|max:10',
             'receptor.uso_cfdi'       => 'required|string|max:10',
             'receptor.email'          => 'required|email',
+            'confirmar_duplicado'     => 'sometimes|boolean',
         ]);
+
+        // Cada factura manual es un pago distinto (por eso se puede facturar varias veces),
+        // pero una igual (mismo RFC y monto) en las últimas 24 h casi siempre es un doble clic.
+        if (! ($data['confirmar_duplicado'] ?? false)) {
+            $previa = SuscripcionFactura::where('empresa_id', $empresa->id)
+                ->whereNull('stripe_invoice_id')
+                ->where('monto', (float) $data['monto'])
+                ->whereNotIn('cfdi_status', ['cancelado', 'error'])
+                ->where('created_at', '>=', now()->subDay())
+                ->latest('id')
+                ->get()
+                ->first(fn ($f) => strtoupper(trim((string) ($f->receptor['rfc'] ?? ''))) === strtoupper(trim($data['receptor']['rfc'])));
+            if ($previa) {
+                return response()->json([
+                    'code'    => 'posible_duplicado',
+                    'message' => 'Ya se facturaron $' . number_format((float) $previa->monto, 2) . ' a ' . $previa->receptor['rfc']
+                        . ' hace ' . $previa->created_at->diffForHumans(null, true) . ' (factura #' . $previa->id . '). ¿Es otro pago?',
+                ], 409);
+            }
+        }
 
         $this->assertSuperAdminReady();
 
@@ -599,7 +620,28 @@ class SuscripcionFacturaController extends Controller
             'receptor.regimen_fiscal' => 'required|string|max:10',
             'receptor.uso_cfdi'       => 'required|string|max:10',
             'receptor.email'          => 'required|email',
+            'confirmar_duplicado'     => 'sometimes|boolean',
         ]);
+
+        // Cada factura manual es un pago distinto (por eso se puede facturar varias veces),
+        // pero una igual (mismo RFC y monto) en las últimas 24 h casi siempre es un doble clic.
+        if (! ($data['confirmar_duplicado'] ?? false)) {
+            $previa = SuscripcionFactura::where('empresa_id', $empresa->id)
+                ->whereNull('stripe_invoice_id')
+                ->where('monto', (float) $data['monto'])
+                ->whereNotIn('cfdi_status', ['cancelado', 'error'])
+                ->where('created_at', '>=', now()->subDay())
+                ->latest('id')
+                ->get()
+                ->first(fn ($f) => strtoupper(trim((string) ($f->receptor['rfc'] ?? ''))) === strtoupper(trim($data['receptor']['rfc'])));
+            if ($previa) {
+                return response()->json([
+                    'code'    => 'posible_duplicado',
+                    'message' => 'Ya se facturaron $' . number_format((float) $previa->monto, 2) . ' a ' . $previa->receptor['rfc']
+                        . ' hace ' . $previa->created_at->diffForHumans(null, true) . ' (factura #' . $previa->id . '). ¿Es otro pago?',
+                ], 409);
+            }
+        }
 
         $this->assertSuperAdminReady();
 
@@ -703,6 +745,38 @@ class SuscripcionFacturaController extends Controller
             'message' => 'CFDI generado correctamente',
             'factura' => $factura,
             'recarga' => $recarga->fresh('factura'),
+        ]);
+    }
+
+    /**
+     * POST /api/superadmin/facturas/{factura}/cancelar {motivo, uuid_relacionado?}
+     * Cancela ante el SAT con el PAC que la emitió. Si el receptor debe aceptar, queda
+     * `cancellation_requested` y `fiscor:sync` la concilia.
+     */
+    public function cancelarSuperAdmin(Request $request, SuscripcionFactura $factura)
+    {
+        $data = $request->validate([
+            'motivo'           => 'required|in:01,02,03,04',
+            'uuid_relacionado' => 'required_if:motivo,01|nullable|uuid',
+        ]);
+        if (! $factura->cfdi_uuid || ! $factura->cfdi_pac_id || $factura->cfdi_status !== 'timbrado') {
+            abort(422, $factura->cfdi_status === 'cancelado' ? 'Esta factura ya está cancelada.' : 'Solo se puede cancelar una factura timbrada y vigente.');
+        }
+
+        try {
+            $pac = \App\Services\Pac\PacManager::make($factura->cfdi_pac ?? 'sw_sapiens');
+            $ctx = array_merge($this->superAdminCtx(), ['cfdi_xml' => $factura->cfdi_xml]);
+            $r   = $pac->cancelarFactura($ctx, $factura->cfdi_pac_id, $data['motivo'], $data['uuid_relacionado'] ?? null);
+        } catch (\Exception $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        $pendiente = ($r['status'] ?? null) === 'cancel_pending';
+        $factura->update(['cfdi_status' => $pendiente ? 'cancellation_requested' : 'cancelado']);
+
+        return response()->json([
+            'message' => $pendiente ? 'Cancelación solicitada: el receptor debe aceptarla en el SAT.' : 'Factura cancelada.',
+            'factura' => $factura->fresh(),
         ]);
     }
 

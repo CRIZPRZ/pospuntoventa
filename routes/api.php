@@ -413,6 +413,7 @@ Route::middleware(['auth:sanctum', 'superadmin'])->prefix('superadmin')->group(f
     Route::get('facturas/{factura}/xml', [SuscripcionFacturaController::class, 'downloadXmlSuperAdmin']);
     Route::get('facturas/{factura}/pdf', [SuscripcionFacturaController::class, 'downloadPdfSuperAdmin']);
     Route::post('facturas/{factura}/reenviar', [SuscripcionFacturaController::class, 'reenviarSuperAdmin']);
+    Route::post('facturas/{factura}/cancelar', [SuscripcionFacturaController::class, 'cancelarSuperAdmin']);
 
     // Config fiscal del superadmin (para emitir CFDIs de suscripciones)
     Route::get('config-fiscal', [SuperAdminConfigFiscalController::class, 'show']);

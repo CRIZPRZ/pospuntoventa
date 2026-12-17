@@ -369,4 +369,56 @@ class FiscorPacTest extends TestCase
             ->postJson('/api/superadmin/config-fiscal/fiscor/conectar', ['api_key' => 'fo_live_b1c2d3e4f5a6_'.str_repeat('Z', 48)])
             ->assertForbidden();
     }
+
+    private function facturaTimbrada(): SuscripcionFactura
+    {
+        $empresa = Empresa::query()->create(['nombre' => 'Tienda', 'slug' => 'tienda-cancel', 'email' => 'dueno@example.test']);
+
+        return SuscripcionFactura::create([
+            'empresa_id' => $empresa->id, 'stripe_invoice_id' => null, 'cfdi_pac' => 'fiscor', 'cfdi_uuid' => 'ED37DFB8-497E-42EE-87F4-9545AB86C412',
+            'cfdi_pac_id' => 'test:'.self::ID, 'cfdi_status' => 'timbrado', 'receptor' => ['rfc' => 'LIPC980601PC6', 'email' => 'c@example.test'],
+            'monto' => 10, 'moneda' => 'MXN', 'concepto' => 'Servicio',
+        ]);
+    }
+
+    public function test_superadmin_cancela_una_factura_de_eventpos(): void
+    {
+        $factura = $this->facturaTimbrada();
+        Http::fake([self::BASE.'/invoices/'.self::ID.'/cancel' => Http::response(['result' => 'cancelled'] + $this->emision('stamped', $factura->cfdi_uuid), 200)]);
+
+        $this->actingAs($this->superadmin())
+            ->postJson("/api/superadmin/facturas/{$factura->id}/cancelar", ['motivo' => '02'])
+            ->assertOk();
+
+        $this->assertSame('cancelado', $factura->fresh()->cfdi_status);
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/cancel') && $r['reason'] === '02');
+    }
+
+    public function test_cancelacion_pendiente_la_concilia_el_sync(): void
+    {
+        $factura = $this->facturaTimbrada();
+        $factura->forceFill(['cfdi_status' => 'cancellation_requested', 'updated_at' => now()->subHour()])->saveQuietly();
+        $e = $this->emision('stamped', $factura->cfdi_uuid);
+        $e['invoice']['status'] = 'cancelled';
+        Http::fake([self::BASE.'/invoices/'.self::ID => Http::response($e)]);
+
+        $this->artisan('fiscor:sync')->assertSuccessful();
+
+        $this->assertSame('cancelado', $factura->fresh()->cfdi_status);
+    }
+
+    public function test_factura_manual_igual_en_24h_pide_confirmacion(): void
+    {
+        $factura = $this->facturaTimbrada();
+
+        $this->actingAs($this->superadmin())
+            ->postJson("/api/superadmin/empresas/{$factura->empresa_id}/facturar-manual", [
+                'monto' => 10, 'concepto' => 'Servicio',
+                'receptor' => ['rfc' => 'lipc980601pc6', 'nombre' => 'X', 'codigo_postal' => '01160', 'regimen_fiscal' => '612', 'uso_cfdi' => 'G03', 'email' => 'c@example.test'],
+            ])
+            ->assertStatus(409)
+            ->assertJsonPath('code', 'posible_duplicado');
+
+        Http::assertNothingSent();
+    }
 }
