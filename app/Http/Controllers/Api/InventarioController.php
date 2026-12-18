@@ -29,13 +29,14 @@ class InventarioController extends Controller
 
     /**
      * GET /api/inventario/movimientos
-     * Filtros: producto_id, categoria_id, tipo, user_id, fecha_inicio, fecha_fin, q (nombre/código).
+     * Filtros: producto_id, categoria_id, marca_id, tipo, user_id, fecha_inicio, fecha_fin, q (nombre/código).
      */
     public function movimientos(Request $request)
     {
         $request->validate([
             'producto_id'  => 'nullable|integer',
             'categoria_id' => 'nullable|integer',
+            'marca_id'     => 'nullable|integer',
             'tipo'         => ['nullable', Rule::in(InventarioMovimiento::TIPOS)],
             'user_id'      => 'nullable|integer',
             'fecha_inicio' => 'nullable|date',
@@ -46,7 +47,7 @@ class InventarioController extends Controller
 
         $sucursalId = $this->sucursalId();
 
-        $query = InventarioMovimiento::with(['producto:id,nombre,codigo_barras,categoria_id', 'user:id,name'])
+        $query = InventarioMovimiento::with(['producto:id,nombre,codigo_barras,categoria_id,marca_id', 'user:id,name'])
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
             ->when($request->filled('producto_id'), fn ($q) => $q->where('producto_id', $request->integer('producto_id')))
             ->when($request->filled('tipo'), fn ($q) => $q->where('tipo', $request->tipo))
@@ -55,6 +56,8 @@ class InventarioController extends Controller
             ->when($request->filled('fecha_fin'), fn ($q) => $q->where('created_at', '<=', Fechas::finDia($request->fecha_fin)))
             ->when($request->filled('categoria_id'), fn ($q) => $q->whereIn('producto_id',
                 Producto::withTrashed()->where('categoria_id', $request->integer('categoria_id'))->select('id')))
+            ->when($request->filled('marca_id'), fn ($q) => $q->whereIn('producto_id',
+                Producto::withTrashed()->where('marca_id', $request->integer('marca_id'))->select('id')))
             ->when($request->filled('q'), function ($q) use ($request) {
                 $term = $request->string('q');
                 $q->whereIn('producto_id', Producto::withTrashed()

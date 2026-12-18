@@ -211,9 +211,14 @@ class MercadoLibreService
 
         $hasAttribute = fn (string $id) => collect($attributes)->contains(fn ($attribute) => ($attribute['id'] ?? null) === $id);
 
-        if (!empty($data['brand'])) {
+        // BRAND: la del formulario de publicación; si no viene, la marca del producto en EventPOS.
+        $brand = $data['brand'] ?? null;
+        if (empty($brand)) {
+            $brand = $producto->marca?->nombre;
+        }
+        if (!empty($brand)) {
             if (!$hasAttribute('BRAND')) {
-                $attributes[] = ['id' => 'BRAND', 'value_name' => $data['brand']];
+                $attributes[] = ['id' => 'BRAND', 'value_name' => $brand];
             }
         }
         if (!empty($data['model'])) {
@@ -934,6 +939,26 @@ class MercadoLibreService
         return ['items' => $items, 'paging' => $paging];
     }
 
+    /**
+     * Marca del atributo BRAND de una publicación de ML: la busca por nombre en el
+     * catálogo de marcas del negocio o la crea. Null si la publicación no trae marca.
+     */
+    private function marcaDesdeAtributos(array $attributes): ?int
+    {
+        foreach ($attributes as $attr) {
+            if (($attr['id'] ?? null) !== 'BRAND') continue;
+            $nombre = trim((string) ($attr['value_name'] ?? ''));
+            if ($nombre === '') return null;
+
+            $marca = \App\Models\Marca::whereRaw('LOWER(nombre) = ?', [mb_strtolower($nombre)])->first()
+                ?? \App\Models\Marca::create(['nombre' => $nombre, 'color' => '#6366f1', 'activo' => true]);
+
+            return $marca->id;
+        }
+
+        return null;
+    }
+
     public function importarProductos(array $meliItemIds): array
     {
         $this->ensureToken();
@@ -989,6 +1014,7 @@ class MercadoLibreService
                             'control_stock' => true,
                             'unidad' => 'pza',
                             'imagen' => $body['thumbnail'] ?? null,
+                            'marca_id' => $this->marcaDesdeAtributos($body['attributes'] ?? []),
                         ]);
                         $accion = 'creado';
                     } else {

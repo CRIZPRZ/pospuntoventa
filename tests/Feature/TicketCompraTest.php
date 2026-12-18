@@ -233,4 +233,28 @@ class TicketCompraTest extends TestCase
         ]])->assertForbidden();
         $this->assertSame('100.00', (string) $this->brillo->fresh()->precio);
     }
+
+    public function test_puede_cambiar_categoria_y_marca_de_productos_existentes(): void
+    {
+        $cat = \App\Models\Categoria::query()->create(['nombre' => 'Maquillaje', 'activo' => true]);
+        $marca = \App\Models\Marca::query()->create(['nombre' => 'Pink Up', 'activo' => true]);
+        $this->brillo->update(['marca_id' => $marca->id]);
+
+        $this->postJson('/api/inventario/ticket/confirmar', ['lineas' => [
+            ['producto_id' => $this->brillo->id, 'cantidad' => 1, 'categoria_id' => $cat->id, 'marca_id' => null],
+            ['producto_id' => $this->fijador->id, 'cantidad' => 1, 'marca_id' => $marca->id],
+        ]])->assertCreated();
+
+        $brillo = $this->brillo->fresh();
+        $this->assertSame($cat->id, $brillo->categoria_id);
+        $this->assertNull($brillo->marca_id); // null = quitar
+        $this->assertSame($marca->id, $this->fijador->fresh()->marca_id);
+
+        $cajero = User::query()->create(['name' => 'Beto', 'email' => 'beto3@example.test', 'password' => 'secret123', 'empresa_id' => $this->empresa->id]);
+        $cajero->givePermissionTo('registrar entradas');
+        Sanctum::actingAs($cajero);
+        $this->postJson('/api/inventario/ticket/confirmar', ['lineas' => [
+            ['producto_id' => $this->brillo->id, 'cantidad' => 1, 'marca_id' => $marca->id],
+        ]])->assertForbidden();
+    }
 }

@@ -25,18 +25,19 @@ class ReportesController extends Controller
     }
 
     /**
-     * IDs de productos de la categoría filtrada (categoría ACTUAL del producto,
-     * incluye borrados para no perder su historial). null = sin filtro.
-     * venta_items no guarda categoría: si el negocio mueve productos a otra
-     * categoría (ej. "Rezagados"), el reporte incluye también sus ventas previas.
+     * IDs de productos del filtro de catálogo: categoría y/o marca (ACTUALES del
+     * producto, incluye borrados para no perder su historial). null = sin filtro.
+     * venta_items no guarda categoría ni marca: si el negocio mueve productos a otra
+     * (ej. "Rezagados"), el reporte incluye también sus ventas previas.
      */
     private function productoIdsCategoria(Request $request): ?\Illuminate\Support\Collection
     {
-        if (! $request->filled('categoria_id')) {
+        if (! $request->filled('categoria_id') && ! $request->filled('marca_id')) {
             return null;
         }
         return Producto::withTrashed()
-            ->where('categoria_id', (int) $request->categoria_id)
+            ->when($request->filled('categoria_id'), fn ($q) => $q->where('categoria_id', (int) $request->categoria_id))
+            ->when($request->filled('marca_id'), fn ($q) => $q->where('marca_id', (int) $request->marca_id))
             ->pluck('id');
     }
 
@@ -46,6 +47,7 @@ class ReportesController extends Controller
             'fecha_inicio' => 'nullable|date',
             'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
             'categoria_id' => 'nullable|integer',
+            'marca_id'     => 'nullable|integer',
         ]);
 
         $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
@@ -186,6 +188,7 @@ class ReportesController extends Controller
             'fecha_inicio' => 'nullable|date',
             'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
             'categoria_id' => 'nullable|integer',
+            'marca_id'     => 'nullable|integer',
         ]);
 
         $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::haceDias(29);
@@ -238,6 +241,7 @@ class ReportesController extends Controller
             'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
             'limite'       => 'nullable|integer|min:1|max:50',
             'categoria_id' => 'nullable|integer',
+            'marca_id'     => 'nullable|integer',
         ]);
 
         $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
@@ -310,6 +314,17 @@ class ReportesController extends Controller
 
     public function categoriasReporte(Request $request)
     {
+        return $this->agrupadoPorCatalogo($request, 'categoria_id');
+    }
+
+    /** Ventas del periodo agrupadas por la marca actual del producto (igual que categorías). */
+    public function marcasReporte(Request $request)
+    {
+        return $this->agrupadoPorCatalogo($request, 'marca_id');
+    }
+
+    private function agrupadoPorCatalogo(Request $request, string $columna)
+    {
         $request->validate([
             'fecha_inicio' => 'nullable|date',
             'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
@@ -330,13 +345,13 @@ class ReportesController extends Controller
             ->groupBy('producto_id')
             ->get();
 
-        $categoriaDe = Producto::withTrashed()->whereIn('id', $items->pluck('producto_id'))->pluck('categoria_id', 'id');
+        $categoriaDe = Producto::withTrashed()->whereIn('id', $items->pluck('producto_id'))->pluck($columna, 'id');
 
         $categorias = $items
             ->groupBy(fn ($i) => $categoriaDe[$i->producto_id] ?? null)
             ->filter(fn ($_, $cat) => $cat !== '' && $cat !== null)
             ->map(fn ($grupo, $cat) => [
-                'categoria_id' => (int) $cat,
+                $columna       => (int) $cat,
                 'vendidos'     => (int) $grupo->sum('total_vendido'),
                 'ingreso'      => (float) $grupo->sum('total_ingreso'),
             ])
@@ -355,7 +370,7 @@ class ReportesController extends Controller
             ->whereColumn('stock', '<=', 'stock_minimo')
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
             ->orderBy('stock')
-            ->with('categoria')
+            ->with(['categoria', 'marca'])
             ->get()
             ->map(fn ($p) => [
                 'id'       => $p->id,
@@ -363,6 +378,7 @@ class ReportesController extends Controller
                 'stock'    => (int) $p->stock,
                 'minimo'   => (int) $p->stock_minimo,
                 'categoria' => $p->categoria?->nombre,
+                'marca'    => $p->marca?->nombre,
                 'precio'   => (float) $p->precio,
             ]);
 

@@ -19,6 +19,7 @@ Eres un capturista de inventario en México. Las imágenes son fotos de UN ticke
 Extrae cada producto comprado como un renglón:
 - codigo: el código del producto tal como está impreso (código de barras o clave del proveedor). Cópialo exacto, sin espacios. null si el renglón no trae código.
 - descripcion: la descripción del producto tal como está impresa.
+- marca: la marca del producto si se distingue en la descripción (p. ej. "pink up", "bissu", "italia"), escrita como nombre propio ("Pink Up"). null si no se distingue.
 - cantidad: número de piezas.
 - precio_unitario: precio por pieza tal como está impreso.
 - importe: importe del renglón (cantidad × precio) tal como está impreso.
@@ -130,6 +131,7 @@ TXT;
                         'properties' => [
                             'codigo'          => ['type' => 'STRING', 'nullable' => true],
                             'descripcion'     => ['type' => 'STRING'],
+                            'marca'           => ['type' => 'STRING', 'nullable' => true],
                             'cantidad'        => $num,
                             'precio_unitario' => $num,
                             'importe'         => $num,
@@ -158,6 +160,7 @@ TXT;
             $lineas[] = [
                 'codigo'          => $codigo !== '' ? $codigo : null,
                 'descripcion'     => mb_substr($desc, 0, 255),
+                'marca'           => isset($l['marca']) && trim((string) $l['marca']) !== '' ? mb_substr(trim((string) $l['marca']), 0, 100) : null,
                 'cantidad'        => $num($l['cantidad'] ?? null),
                 'precio_unitario' => $num($l['precio_unitario'] ?? null),
                 'importe'         => $num($l['importe'] ?? null),

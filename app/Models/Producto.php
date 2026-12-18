@@ -14,10 +14,10 @@ class Producto extends Model
     use SoftDeletes;
 
     protected $fillable = [
-        'empresa_id', 'sucursal_id', 'categoria_id', 'proveedor_id', 'nombre', 'descripcion', 'codigo',
+        'empresa_id', 'sucursal_id', 'categoria_id', 'marca_id', 'proveedor_id', 'nombre', 'descripcion', 'codigo',
         'codigo_barras', 'precio', 'precio_mayoreo', 'precio_compra', 'stock', 'stock_minimo', 'unidad',
         'imagen', 'imagenes', 'activo', 'disponible_ml', 'control_stock',
-        'puntos_por_unidad',
+        'puntos_por_unidad', 'atributos',
     ];
 
     protected $casts = [
@@ -26,6 +26,8 @@ class Producto extends Model
         'activo'            => 'boolean',
         'control_stock'     => 'boolean',
         'puntos_por_unidad' => 'integer',
+        // Campos personalizados del negocio: {id de campos_producto: valor}.
+        'atributos'         => 'array',
     ];
 
     protected static function booted(): void
@@ -122,6 +124,11 @@ class Producto extends Model
     public function categoria(): BelongsTo
     {
         return $this->belongsTo(Categoria::class);
+    }
+
+    public function marca(): BelongsTo
+    {
+        return $this->belongsTo(Marca::class);
     }
 
     public function proveedor(): BelongsTo

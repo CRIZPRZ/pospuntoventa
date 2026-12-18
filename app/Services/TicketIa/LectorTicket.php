@@ -13,7 +13,7 @@ interface LectorTicket
     /**
      * @param  UploadedFile[]  $fotos  una o varias fotos del mismo ticket (tickets largos)
      * @return array{proveedor: ?string, total: ?float, total_articulos: ?float,
-     *               lineas: array<int, array{codigo: ?string, descripcion: string, cantidad: ?float, precio_unitario: ?float, importe: ?float}>}
+     *               lineas: array<int, array{codigo: ?string, descripcion: string, marca?: ?string, cantidad: ?float, precio_unitario: ?float, importe: ?float}>}
      *
      * @throws TicketIaException con un mensaje listo para mostrar al usuario
      */

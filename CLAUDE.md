@@ -458,3 +458,26 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
 - Test: `tests/Feature/TicketCompraTest.php` (`Http::preventStrayRequests`).
 - **Proveedor, categoría y margen por producto nuevo (2026-12-17)**: `nuevo.proveedor_id` y `nuevo.categoria_id` son opcionales por renglón; si la llave viene (aunque sea `null` = "sin …") manda el renglón, si no viene se usa el general (`proveedor_id`/`categoria_id` del cuerpo). La entrada y los códigos aprendidos siempre usan el proveedor general (el del ticket). El precio de venta lo calcula el frontend con la misma fórmula de margen que el alta de productos.
 - **Precio de venta de productos existentes (2026-12-17)**: `lineas.*.precio_venta` (opcional, solo con `producto_id`) actualiza `productos.precio` en la misma transacción; requiere `gestionar productos` (403 si no). Sin `precio_venta` el precio no se toca. Caso de uso: el proveedor subió el costo y se ajusta el precio al surtir.
+
+## Marcas de producto (2026-12-18)
+- Catálogo `marcas` igual a `categorias` (modelo `Marca`, scope por tenant, `MarcaController` CRUD en `/api/marcas`, permisos `ver marcas`/`gestionar marcas`). `productos.marca_id` nullable con `nullOnDelete`: borrar una marca deja sus productos sin marca.
+- La migración `2026_12_18_000001_create_marcas_table` crea los permisos y los da a los roles `admin` y a los roles que ya tenían `ver/gestionar categorias`.
+- **No es módulo de plan**: el frontend lo muestra con el módulo `categorias`. No agregarlo a `PlanesSeeder`, `modulosDefault()` ni `MODULOS_TRIAL`.
+- Producto acepta `marca_id` o `marca` (nombre → se busca o se crea). Importar Excel: columna `marca`; si el archivo no la trae no se borra la marca existente. Ticket con IA: Gemini lee la marca, `emparejar` devuelve `marca {id|null, nombre}` y `confirmar` acepta `nuevo.marca_id`/`nuevo.marca`. Importar desde ML toma el atributo `BRAND`; publicar en ML usa la marca del producto si no se manda `BRAND`.
+- Filtros `marca_id` en `GET /productos` (también `marca` por nombre y búsqueda `q`), kardex (`/inventario/movimientos`, que también acepta `categoria_id`) y reportes (`general`, `ventas-por-dia`, `productos-top`; se combinan con `categoria_id`). `GET /api/reportes/marcas` agrupa ventas por marca.
+- Test: `tests/Feature/MarcasTest.php`.
+
+## Regla: atributos nuevos de producto en TODOS lados (OBLIGATORIA)
+- Al agregar un campo o atributo nuevo de producto (como marca, categoría o proveedor), implementarlo en **todos** los puntos de `docs/PRODUCTO_CAMPOS.md`, en backend y frontend: modelo, formulario completo, alta rápida, importación Excel, ticket con IA, Mercado Libre, listado (columna, filtro, exportar), kardex, reportes, permisos/Roles y tests.
+- Si un punto no aplica, anotarlo en esa lista con el motivo. Actualizar `docs/PRODUCTO_CAMPOS.md` en la misma tarea.
+
+## Campos personalizados de producto (2026-12-18)
+- Cada negocio define sus campos extra (Talla, Color, Material…): tabla `campos_producto` (`empresa_id`, `nombre` único por empresa, `tipo` texto|numero|lista, `opciones`, `mostrar_en_tabla`, `orden`), modelo `CampoProducto` con scope por empresa. Valores en `productos.atributos` (JSON `{id: valor}`, cast `array`).
+- `GET /api/campos-producto` (`ver productos`), `POST/PUT/DELETE /api/campos-producto/{campo}` (`gestionar productos`). Borrar un campo quita su valor de todos los productos.
+- Producto acepta `atributos` (objeto, o JSON en texto cuando llega por FormData con fotos). `ProductoController::normalizarAtributos()`: ignora ids de otros negocios, número → float, lista → si el valor no existe se agrega a `opciones`, vacío = quitar. El formulario reemplaza; la importación (`productos.*.atributos`) combina con lo que ya tenía el producto.
+- Filtro `campo_id` + `campo_valor` en `GET /productos` (exacto en número/lista, "contiene" sin mayúsculas en texto) y `q` busca también en los valores. En MySQL el JSON compara distinguiendo mayúsculas: por eso `LOWER(CAST(atributos AS CHAR))`.
+- Regla: si un dato solo sirve a algunos negocios, usar campo personalizado; columna nueva solo si EventPOS necesita el dato para su lógica. Ver `docs/PRODUCTO_CAMPOS.md` sección 7.
+- Test: `tests/Feature/CamposProductoTest.php`.
+
+## Ticket: categoría y marca de productos existentes (2026-12-18)
+- `POST /api/inventario/ticket/confirmar` acepta `lineas.*.categoria_id` / `lineas.*.marca_id` en renglones con `producto_id`: llave presente = cambiar (null = quitar), ausente = no tocar. Requiere `gestionar productos` (403). `emparejar` devuelve `categoria_id`/`marca_id` en `producto`.

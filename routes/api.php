@@ -13,6 +13,7 @@ use App\Http\Controllers\Api\PedidoController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CajaController;
 use App\Http\Controllers\Api\CategoriaController;
+use App\Http\Controllers\Api\MarcaController;
 use App\Http\Controllers\Api\ClienteController;
 use App\Http\Controllers\Api\ConfiguracionController;
 use App\Http\Controllers\Api\CortesController;
@@ -81,6 +82,8 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::get('productos/buscar', [ProductoController::class, 'buscar']);
         Route::get('productos', [ProductoController::class, 'index']);
         Route::get('productos/{producto}', [ProductoController::class, 'show']);
+        // Campos personalizados de producto (Talla, Color…)
+        Route::get('campos-producto', [\App\Http\Controllers\Api\CampoProductoController::class, 'index']);
     });
     // Surtir stock: 'registrar entradas' O 'gestionar productos' (se valida en el controlador).
     Route::post('productos/{producto}/agregar-stock', [ProductoController::class, 'agregarStock']);
@@ -98,6 +101,9 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     });
 
     Route::middleware('can:gestionar productos')->group(function () {
+        Route::post('campos-producto', [\App\Http\Controllers\Api\CampoProductoController::class, 'store']);
+        Route::put('campos-producto/{campo}', [\App\Http\Controllers\Api\CampoProductoController::class, 'update']);
+        Route::delete('campos-producto/{campo}', [\App\Http\Controllers\Api\CampoProductoController::class, 'destroy']);
         Route::post('productos', [ProductoController::class, 'store']);
         Route::post('productos/importar', [ProductoController::class, 'importar']);
         Route::put('productos/{producto}', [ProductoController::class, 'update']);
@@ -114,6 +120,17 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::post('categorias', [CategoriaController::class, 'store']);
         Route::put('categorias/{categoria}', [CategoriaController::class, 'update']);
         Route::delete('categorias/{categoria}', [CategoriaController::class, 'destroy']);
+    });
+
+    // Marcas (mismo funcionamiento que categorías)
+    Route::middleware('can:ver marcas')->group(function () {
+        Route::get('marcas', [MarcaController::class, 'index']);
+        Route::get('marcas/{marca}', [MarcaController::class, 'show']);
+    });
+    Route::middleware('can:gestionar marcas')->group(function () {
+        Route::post('marcas', [MarcaController::class, 'store']);
+        Route::put('marcas/{marca}', [MarcaController::class, 'update']);
+        Route::delete('marcas/{marca}', [MarcaController::class, 'destroy']);
     });
 
     // Clientes
@@ -180,6 +197,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
             Route::get('ventas-por-dia', [ReportesController::class, 'ventasPorDia']);
             Route::get('productos-top', [ReportesController::class, 'productosTop']);
             Route::get('categorias', [ReportesController::class, 'categoriasReporte']);
+            Route::get('marcas', [ReportesController::class, 'marcasReporte']);
             Route::get('stock-bajo', [ReportesController::class, 'stockBajo']);
         });
     });

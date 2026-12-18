@@ -197,6 +197,8 @@ return [
         'codigo_barras' => 'código de barras',
         'categoria' => 'categoría',
         'categoria_id' => 'categoría',
+        'marca_id' => 'marca',
+        'lineas.*.nuevo.marca_id' => 'marca',
         'proveedor_id' => 'proveedor',
         'producto_id' => 'producto',
         'cliente_id' => 'cliente',

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\EntradaMercancia;
+use App\Models\Marca;
 use App\Models\Producto;
 use App\Models\ProductoCodigoProveedor;
 use Illuminate\Support\Collection;
@@ -95,6 +96,9 @@ class TicketCompraService
             ? $base()->whereIn('id', array_values($aprendidos))->get()->keyBy('id')
             : collect();
 
+        // Marcas leídas por la IA → marca existente del catálogo (sin acentos/mayúsculas).
+        $marcas = Marca::query()->get(['id', 'nombre'])->keyBy(fn ($m) => self::normalizarTexto($m->nombre));
+
         $resultado = [];
         foreach ($lineas as $i => $l) {
             $producto = null;
@@ -141,6 +145,7 @@ class TicketCompraService
                 'precio_unitario' => $precio,
                 'importe'         => $importe,
                 'revisar'         => $revisar,
+                'marca'           => self::resolverMarca($l['marca'] ?? null, $marcas),
                 'metodo'          => $metodo,
                 'producto'        => $producto ? self::resumen($producto) : ($metodo === 'nombre' ? $sugerencias[0]['producto'] : null),
                 'sugerencias'     => array_map(fn ($s) => $s['producto'] + ['score' => round($s['score'], 2)], $sugerencias),
@@ -148,6 +153,17 @@ class TicketCompraService
         }
 
         return $resultado;
+    }
+
+    /** {id, nombre} si la marca ya existe; {id: null, nombre} si es nueva; null si no se leyó. */
+    private static function resolverMarca(?string $nombre, Collection $marcas): ?array
+    {
+        $n = self::normalizarTexto($nombre);
+        if ($n === '') {
+            return null;
+        }
+        $m = $marcas->get($n);
+        return $m ? ['id' => $m->id, 'nombre' => $m->nombre] : ['id' => null, 'nombre' => trim((string) $nombre)];
     }
 
     /** Hasta 3 productos con nombre parecido a la descripción del ticket. */
@@ -203,6 +219,8 @@ class TicketCompraService
             'stock'         => (int) $p->stock,
             'precio'        => (float) $p->precio,
             'precio_compra' => (float) $p->precio_compra,
+            'categoria_id'  => $p->categoria_id,
+            'marca_id'      => $p->marca_id,
         ];
     }
 
@@ -222,18 +240,38 @@ class TicketCompraService
 
                 if (!empty($l['producto_id'])) {
                     $productoId = (int) $l['producto_id'];
-                    // El costo del proveedor subió/bajó y el usuario eligió un precio de venta nuevo.
+                    // Cambios al producto existente elegidos al revisar el ticket:
+                    // precio de venta nuevo (subió el costo) y categoría/marca (si la llave viene; null = quitar).
+                    $cambios = [];
                     if (isset($l['precio_venta']) && $l['precio_venta'] !== null) {
+                        $cambios['precio'] = round((float) $l['precio_venta'], 2);
+                    }
+                    foreach (['categoria_id', 'marca_id'] as $campo) {
+                        if (array_key_exists($campo, $l)) {
+                            $cambios[$campo] = $l[$campo] ? (int) $l[$campo] : null;
+                        }
+                    }
+                    if ($cambios) {
                         $producto = Producto::findOrFail($productoId);
-                        if ((float) $producto->precio !== round((float) $l['precio_venta'], 2)) {
-                            $producto->update(['precio' => round((float) $l['precio_venta'], 2)]);
+                        $producto->fill($cambios);
+                        if ($producto->isDirty()) {
+                            $producto->save();
                         }
                     }
                 } else {
                     $n = $l['nuevo'];
+                    // Marca: id del catálogo, o nombre (se crea si no existe, igual que en el alta de productos).
+                    $marcaId = $n['marca_id'] ?? null;
+                    if (!$marcaId && !empty($n['marca'])) {
+                        $nombreMarca = trim($n['marca']);
+                        $marcaId = Marca::query()->get(['id', 'nombre'])
+                            ->first(fn ($m) => self::normalizarTexto($m->nombre) === self::normalizarTexto($nombreMarca))?->id
+                            ?? Marca::create(['nombre' => $nombreMarca, 'sucursal_id' => app()->bound('sucursal_id') ? app('sucursal_id') : null, 'activo' => true])->id;
+                    }
                     $producto = Producto::create([
                         'nombre'        => trim($n['nombre']),
                         'codigo_barras' => !empty($n['codigo_barras']) ? trim($n['codigo_barras']) : null,
+                        'marca_id'      => $marcaId,
                         // Si el renglón trae la llave (aunque sea null = "sin …") manda el renglón; si no, el general.
                         'categoria_id'  => array_key_exists('categoria_id', $n) ? $n['categoria_id'] : $categoriaDefault,
                         'proveedor_id'  => array_key_exists('proveedor_id', $n) ? $n['proveedor_id'] : $proveedorId,

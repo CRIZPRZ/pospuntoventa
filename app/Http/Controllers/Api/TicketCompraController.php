@@ -81,9 +81,13 @@ class TicketCompraController extends Controller
             'lineas.*.nuevo.codigo_barras'  => ['nullable', 'string', 'max:255'],
             'lineas.*.nuevo.categoria_id'   => ['nullable', 'integer'],
             'lineas.*.nuevo.proveedor_id'   => ['nullable', 'integer'],
+            'lineas.*.nuevo.marca_id'       => ['nullable', 'integer'],
+            'lineas.*.nuevo.marca'          => ['nullable', 'string', 'max:255'],
             'lineas.*.cantidad'             => ['required', 'integer', 'min:1', 'max:100000'],
             'lineas.*.costo_unitario'       => ['nullable', 'numeric', 'min:0'],
             'lineas.*.precio_venta'         => ['nullable', 'numeric', 'min:0'],
+            'lineas.*.categoria_id'         => ['nullable', 'integer'],
+            'lineas.*.marca_id'             => ['nullable', 'integer'],
             'lineas.*.codigo_ticket'        => ['nullable', 'string', 'max:255'],
             'lineas.*.descripcion_ticket'   => ['nullable', 'string', 'max:255'],
         ], [
@@ -101,6 +105,11 @@ class TicketCompraController extends Controller
         if ($cambiaPrecios && !$request->user()->can('gestionar productos')) {
             return response()->json(['message' => 'No tienes permiso para cambiar precios de venta.'], 403);
         }
+        $cambiaCatalogo = collect($data['lineas'])->contains(fn ($l) => !empty($l['producto_id'])
+            && (array_key_exists('categoria_id', $l) || array_key_exists('marca_id', $l)));
+        if ($cambiaCatalogo && !$request->user()->can('gestionar productos')) {
+            return response()->json(['message' => 'No tienes permiso para cambiar la categoría o marca de los productos.'], 403);
+        }
 
         $proveedorId = $this->proveedorValido($data['proveedor_id'] ?? null);
         $provs = collect($data['lineas'])->pluck('nuevo.proveedor_id')->filter()->unique();
@@ -108,12 +117,18 @@ class TicketCompraController extends Controller
             return response()->json(['message' => 'El proveedor no existe.'], 422);
         }
 
+        $marcas = collect($data['lineas'])->pluck('nuevo.marca_id')->merge(collect($data['lineas'])->pluck('marca_id'))->filter()->unique();
+        if ($marcas->isNotEmpty() && \App\Models\Marca::whereIn('id', $marcas)->count() !== $marcas->count()) {
+            return response()->json(['message' => 'La marca no existe.'], 422);
+        }
+
         // Productos y categorías siempre del tenant (scope global).
         $ids = collect($data['lineas'])->pluck('producto_id')->filter()->unique();
         if ($ids->isNotEmpty() && Producto::whereIn('id', $ids)->count() !== $ids->count()) {
             return response()->json(['message' => 'Uno o más productos no existen.'], 422);
         }
-        $cats = collect($data['lineas'])->pluck('nuevo.categoria_id')->push($data['categoria_id'] ?? null)->filter()->unique();
+        $cats = collect($data['lineas'])->pluck('nuevo.categoria_id')->merge(collect($data['lineas'])->pluck('categoria_id'))
+            ->push($data['categoria_id'] ?? null)->filter()->unique();
         if ($cats->isNotEmpty() && Categoria::whereIn('id', $cats)->count() !== $cats->count()) {
             return response()->json(['message' => 'La categoría no existe.'], 422);
         }
