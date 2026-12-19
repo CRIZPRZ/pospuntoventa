@@ -11,11 +11,12 @@ use App\Traits\EnviaCorreosTrait;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Mail;
+use App\Services\InventarioService;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 
 // Secciones que pertenecen a la empresa (legales, compartidas entre sucursales)
-const EMPRESA_SECTIONS = ['empresa', 'facturacion', 'documentos', 'loyalty'];
+const EMPRESA_SECTIONS = ['empresa', 'facturacion', 'documentos', 'loyalty', 'inventario'];
 
 // Secciones que pertenecen a la sucursal (operativas, por tienda)
 const SUCURSAL_SECTIONS = ['pos', 'impresion', 'ticket', 'notificaciones', 'nombre_comercial'];
@@ -73,6 +74,8 @@ class ConfiguracionController extends Controller
             'whatsapp'         => ['nullable', 'array'],
             'whatsapp_scope'   => ['nullable', 'string', 'in:empresa,sucursal'],
             'nombre_comercial' => ['nullable', 'string', 'max:150'],
+            'inventario'              => ['nullable', 'array'],
+            'inventario.stock_minimo' => ['sometimes', 'integer', 'min:1', 'max:9999'],
             'loyalty'          => ['nullable', 'array'],
             'loyalty.activo'          => ['sometimes', 'boolean'],
             'loyalty.modo'            => ['sometimes', Rule::in(['total', 'producto'])],
@@ -238,6 +241,8 @@ class ConfiguracionController extends Controller
     {
         $empresa  = $this->empresaConfig();
         $sucursal = $this->sucursalConfig();
+        // Negocios con config guardada antes de que existiera esta sección.
+        $empresa['inventario']['stock_minimo'] ??= InventarioService::STOCK_MINIMO_DEFAULT;
 
         return array_replace_recursive($empresa, $sucursal);
     }

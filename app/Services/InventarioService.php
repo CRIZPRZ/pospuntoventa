@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\Configuracion;
+use Illuminate\Support\Facades\Cache;
 use App\Models\EntradaMercancia;
 use App\Models\InventarioMovimiento;
 use App\Models\Producto;
@@ -21,6 +23,24 @@ use Illuminate\Support\Facades\DB;
  */
 class InventarioService
 {
+    /** Stock mínimo general si el negocio no eligió otro en Configuración → Inventario. */
+    public const STOCK_MINIMO_DEFAULT = 1;
+
+    /** `config.inventario.stock_minimo` del negocio (por empresa, no por sucursal). */
+    public static function stockMinimoGeneral(?int $empresaId = null): int
+    {
+        $empresaId ??= app()->bound('tenant_id') ? app('tenant_id') : null;
+        if (! $empresaId) {
+            return self::STOCK_MINIMO_DEFAULT;
+        }
+
+        $config = Cache::get('ventas_configuracion_' . $empresaId)
+            ?? Configuracion::where('empresa_id', $empresaId)->first()?->config;
+        $minimo = (int) ($config['inventario']['stock_minimo'] ?? 0);
+
+        return $minimo > 0 ? $minimo : self::STOCK_MINIMO_DEFAULT;
+    }
+
     /** @var array<int, array<string, mixed>> */
     private static array $contexto = [];
 

@@ -30,6 +30,24 @@ class Producto extends Model
         'atributos'         => 'array',
     ];
 
+    /** Mínimo propio; si está vacío o en 0, el general del negocio (`InventarioService::stockMinimoGeneral()`). */
+    public function stockMinimoEfectivo(int $general): int
+    {
+        return $this->stock_minimo > 0 ? (int) $this->stock_minimo : $general;
+    }
+
+    /** Queda algo, pero menos del mínimo (agotado va aparte). Misma regla que `src/utils/stock.js` del frontend. */
+    public function esStockBajo(int $general): bool
+    {
+        return $this->stock > 0 && $this->stock < $this->stockMinimoEfectivo($general);
+    }
+
+    /** `esStockBajo()` en SQL. */
+    public function scopeStockBajo(Builder $query, int $general): Builder
+    {
+        return $query->where('stock', '>', 0)->whereRaw('stock < COALESCE(NULLIF(stock_minimo, 0), ?)', [$general]);
+    }
+
     protected static function booted(): void
     {
         static::addGlobalScope('tenant', function (Builder $builder) {

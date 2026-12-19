@@ -2,12 +2,14 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\Api\ConfiguracionController;
 use App\Http\Controllers\Api\ReportesController;
 use App\Models\Categoria;
 use App\Models\Empresa;
 use App\Models\Producto;
 use App\Models\User;
 use App\Models\Venta;
+use App\Services\InventarioService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use App\Support\Fechas;
@@ -131,5 +133,31 @@ class ReportesCategoriaTest extends TestCase
         $this->assertSame(1, $inv['bajo_stock']);
         $this->assertSame(1, $inv['sin_stock']);
         $this->assertSame(4, $inv['unidades']); // el agotado no aporta existencias
+    }
+
+    public function test_stock_bajo_usa_el_minimo_general_del_negocio(): void
+    {
+        $this->viejo->update(['stock' => 1, 'stock_minimo' => 0]);
+        $this->sinVentas->update(['stock' => 4, 'stock_minimo' => 0]);
+        $bajos = fn () => collect($this->llamar('stockBajo')['bajo_stock'])->pluck('minimo', 'nombre')->all();
+        $total = fn () => $this->llamar('general', ['categoria_id' => $this->rezagados->id])['inventario']['bajo_stock'];
+
+        // Sin configurar el mínimo es 1: tener 1 pieza lo cumple.
+        $this->assertSame([], $bajos());
+        $this->assertSame(0, $total());
+
+        // El negocio lo cambia a 5 (y aparece en su configuración).
+        $res = app(ConfiguracionController::class)->update(Request::create('/x', 'PUT', ['inventario' => ['stock_minimo' => 5]]));
+        $this->assertSame(5, $res->getData(true)['inventario']['stock_minimo']);
+        $this->assertEquals(['Viejo' => 5, 'Sin ventas' => 5], $bajos());
+        $this->assertSame(2, $total());
+
+        // El mínimo propio del producto manda sobre el general.
+        $this->sinVentas->update(['stock_minimo' => 2]);
+        $this->assertSame(['Viejo' => 5], $bajos());
+
+        // Otro negocio no hereda el cambio.
+        $otra = Empresa::query()->create(['nombre' => 'Otra', 'slug' => 'otra-rep', 'email' => 'otra-rep@example.test']);
+        $this->assertSame(1, InventarioService::stockMinimoGeneral($otra->id));
     }
 }

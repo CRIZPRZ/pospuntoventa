@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Services\InventarioService;
 use App\Support\Fechas;
 use App\Models\Venta;
 use App\Models\VentaItem;
@@ -111,8 +112,9 @@ class ReportesController extends Controller
         $valorInventario      = $productos->sum(fn ($p) => ($p->costo ?? 0) * ($p->stock ?? 0));
         $valorInventarioVenta = $productos->sum(fn ($p) => ($p->precio ?? 0) * ($p->stock ?? 0));
         $totalProductos       = $productos->sum('stock');
+        $minimoGeneral        = InventarioService::stockMinimoGeneral();
         // Los agotados se cuentan solo en `sin_stock`, no también en `bajo_stock`.
-        $productosBajoStock   = $productos->filter(fn ($p) => $p->control_stock && $p->stock > 0 && $p->stock <= $p->stock_minimo)->count();
+        $productosBajoStock   = $productos->filter(fn ($p) => $p->control_stock && $p->esStockBajo($minimoGeneral))->count();
         $productosSinStock    = $productos->filter(fn ($p) => $p->control_stock && $p->stock <= 0)->count();
 
         $clientes = Cliente::where('activo', true)
@@ -364,11 +366,12 @@ class ReportesController extends Controller
 
     public function stockBajo(Request $request)
     {
+        $minimoGeneral = InventarioService::stockMinimoGeneral();
         $sucursalId = $this->sucursalId($request);
 
         $productos = Producto::where('activo', true)
             ->where('control_stock', true)
-            ->whereColumn('stock', '<=', 'stock_minimo')
+            ->stockBajo($minimoGeneral)
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
             ->orderBy('stock')
             ->with(['categoria', 'marca'])
@@ -377,7 +380,7 @@ class ReportesController extends Controller
                 'id'       => $p->id,
                 'nombre'   => $p->nombre,
                 'stock'    => (int) $p->stock,
-                'minimo'   => (int) $p->stock_minimo,
+                'minimo'   => $p->stockMinimoEfectivo($minimoGeneral),
                 'categoria' => $p->categoria?->nombre,
                 'marca'    => $p->marca?->nombre,
                 'precio'   => (float) $p->precio,
@@ -393,7 +396,7 @@ class ReportesController extends Controller
                 'id'     => $p->id,
                 'nombre' => $p->nombre,
                 'stock'  => 0,
-                'minimo' => (int) $p->stock_minimo,
+                'minimo' => $p->stockMinimoEfectivo($minimoGeneral),
                 'precio' => (float) $p->precio,
             ]);
 

@@ -29,7 +29,8 @@ class ProductoController extends Controller
     public function index(Request $request)
     {
         $query = $this->applySucursalScope(
-            Producto::with(self::RELACIONES)->latest()
+            // `id` desempata: los importados comparten created_at y sin él se repetían o faltaban entre páginas.
+            Producto::with(self::RELACIONES)->latest()->orderByDesc('id')
         );
 
         if ($request->filled('q')) {
@@ -65,6 +66,19 @@ class ProductoController extends Controller
         if ($request->filled('proveedor_id')) {
             $query->where('proveedor_id', $request->integer('proveedor_id'));
         }
+
+        // Filtros de estado: van aquí y no en el frontend, que solo tiene la página actual.
+        match ($request->input('stock')) {
+            'bajo'      => $query->stockBajo(InventarioService::stockMinimoGeneral()),
+            'sin_stock' => $query->where('stock', '<=', 0),
+            default     => null,
+        };
+
+        match ($request->input('mercado_libre')) {
+            'published'     => $query->whereHas('mercadoLibre'),
+            'not_published' => $query->whereDoesntHave('mercadoLibre'),
+            default         => null,
+        };
 
         // Campo personalizado: campo_id + campo_valor (exacto en número/lista, contiene en texto).
         if ($request->filled('campo_id') && $request->filled('campo_valor')) {
