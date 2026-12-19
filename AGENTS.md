@@ -503,3 +503,5 @@ php artisan migrate --force
 
 ## Ticket: categoría y marca de productos existentes (2026-12-18)
 - `POST /api/inventario/ticket/confirmar` acepta `lineas.*.categoria_id` / `lineas.*.marca_id` en renglones con `producto_id`: llave presente = cambiar (null = quitar), ausente = no tocar. Requiere `gestionar productos` (403). `emparejar` devuelve `categoria_id`/`marca_id` en `producto`.
+
+- **Reportes: conteos de inventario (2026-12-18)**: en `GET /api/reportes/general`, `bajo_stock` ya no incluye los agotados (van solo en `sin_stock`; antes el mismo producto salía en los dos). El bloque de inventario siempre es la existencia ACTUAL, no la del periodo. En `Reportes.jsx` las unidades en existencia salen solo en la tarjeta de inventario (antes en las cuatro) y la dona usa el color de cada método de pago.

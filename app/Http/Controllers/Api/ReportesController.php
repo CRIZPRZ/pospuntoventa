@@ -111,7 +111,8 @@ class ReportesController extends Controller
         $valorInventario      = $productos->sum(fn ($p) => ($p->costo ?? 0) * ($p->stock ?? 0));
         $valorInventarioVenta = $productos->sum(fn ($p) => ($p->precio ?? 0) * ($p->stock ?? 0));
         $totalProductos       = $productos->sum('stock');
-        $productosBajoStock   = $productos->filter(fn ($p) => $p->control_stock && $p->stock <= $p->stock_minimo)->count();
+        // Los agotados se cuentan solo en `sin_stock`, no también en `bajo_stock`.
+        $productosBajoStock   = $productos->filter(fn ($p) => $p->control_stock && $p->stock > 0 && $p->stock <= $p->stock_minimo)->count();
         $productosSinStock    = $productos->filter(fn ($p) => $p->control_stock && $p->stock <= 0)->count();
 
         $clientes = Cliente::where('activo', true)

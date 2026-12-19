@@ -120,4 +120,16 @@ class ReportesCategoriaTest extends TestCase
         $this->assertEquals(100.0, $r[$this->rezagados->id]['ingreso']);
         $this->assertSame(2, $r[$this->rezagados->id]['vendidos']);
     }
+
+    public function test_agotado_cuenta_solo_como_sin_stock(): void
+    {
+        $this->viejo->update(['stock' => 0, 'stock_minimo' => 5]);
+        $this->sinVentas->update(['stock' => 4, 'stock_minimo' => 5]);
+
+        $inv = $this->llamar('general', ['categoria_id' => $this->rezagados->id])['inventario'];
+
+        $this->assertSame(1, $inv['bajo_stock']);
+        $this->assertSame(1, $inv['sin_stock']);
+        $this->assertSame(4, $inv['unidades']); // el agotado no aporta existencias
+    }
 }
