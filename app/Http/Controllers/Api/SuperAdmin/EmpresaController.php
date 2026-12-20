@@ -10,7 +10,7 @@ use App\Models\Plan;
 use App\Models\RecargaCredito;
 use App\Models\Sucursal;
 use App\Models\User;
-use App\Services\DesktopInstallerService;
+use App\Services\DesktopReleaseService;
 use App\Services\DesktopLicenseService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -362,24 +362,24 @@ class EmpresaController extends Controller
         Request $request,
         Empresa $empresa,
         DesktopLicenseService $service,
-        DesktopInstallerService $installerService
+        DesktopReleaseService $releases
     ) {
         $data = $request->validate([
             'email' => ['required', 'email'],
         ]);
 
-        $installer = $installerService->current();
+        $installer = $releases->estable();
 
         if (! $installer) {
             return response()->json([
-                'message' => 'No hay un instalador desktop disponible. Súbelo primero desde el panel.',
+                'message' => 'No hay una versión publicada del instalable. Publícala primero en Superadmin → Instalable.',
             ], 422);
         }
 
         $license = $service->getOrCreateForEmpresa($empresa);
 
         Mail::to($data['email'])->queue(
-            new DesktopInstallerMail($empresa, $license, $installer['url'], $data['email'])
+            new DesktopInstallerMail($empresa, $license, $releases->url($installer), $data['email'])
         );
 
         return response()->json(['message' => 'Correo enviado correctamente.']);

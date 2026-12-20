@@ -72,6 +72,18 @@ class CortesController extends Controller
 
         $fondoInicial = $caja ? (float) $caja->fondo_inicial : 0;
 
+        // Caja chica/grande: lo que entró y salió de la caja de ventas ese día.
+        $movCaja = fn (string $columna) => (float) DB::table('movimientos_caja')
+            ->join('cajas as cm', 'cm.id', '=', "movimientos_caja.$columna")
+            ->whereNull('movimientos_caja.cancelado_at')
+            ->whereBetween('movimientos_caja.created_at', $rango)
+            ->when($empresaId, fn ($q) => $q->where('movimientos_caja.empresa_id', $empresaId))
+            ->when($sucursalId, fn ($q) => $q->where('movimientos_caja.sucursal_id', $sucursalId))
+            ->when($cajeroId, fn ($q) => $q->where('cm.user_id', $cajeroId))
+            ->sum('movimientos_caja.monto');
+        $entradaCambio = $movCaja('destino_caja_id');
+        $salidasCaja   = $movCaja('origen_caja_id');
+
         $abonosQuery = DB::table('abonos')->whereBetween('created_at', $rango);
         if ($empresaId) {
             $abonosQuery->where('empresa_id', $empresaId);
@@ -121,7 +133,7 @@ class CortesController extends Controller
             ->values();
 
         $cajeroNombre    = $cajeroId ? ($ventas->first()->cajero_nombre ?? 'N/A') : 'TODOS';
-        $totalDineroCaja = $fondoInicial + $totalEfectivo + $pagosClientes - $pagosProveedores;
+        $totalDineroCaja = $fondoInicial + $entradaCambio + $totalEfectivo + $pagosClientes - $pagosProveedores - $salidasCaja;
 
         return response()->json([
             'id'         => null,
@@ -132,14 +144,15 @@ class CortesController extends Controller
             'caja'       => $caja->nombre ?? 'Caja Principal',
             'entradas_efectivo' => [
                 'inicio_caja'    => $fondoInicial,
-                'entrada_cambio' => 0.00,
-                'total'          => $fondoInicial,
+                'entrada_cambio' => $entradaCambio,
+                'total'          => $fondoInicial + $entradaCambio,
             ],
             'dinero_caja' => [
                 'pagos_efectivo'    => $totalEfectivo,
-                'entradas_efectivo' => $fondoInicial,
+                'entradas_efectivo' => $fondoInicial + $entradaCambio,
                 'pagos_clientes'    => $pagosClientes,
                 'pago_proveedores'  => $pagosProveedores,
+                'salidas_caja'      => $salidasCaja,
                 'total'             => $totalDineroCaja,
             ],
             'ventas_contado' => [
@@ -215,6 +228,7 @@ class CortesController extends Controller
                 <tr><td>Entradas: +</td><td class="right">$' . number_format($corte['dinero_caja']['entradas_efectivo'], 2) . '</td></tr>
                 <tr><td>Pagos Clientes: +</td><td class="right">$' . number_format($corte['dinero_caja']['pagos_clientes'], 2) . '</td></tr>
                 <tr><td>Pago Proveedores: -</td><td class="right">$' . number_format($corte['dinero_caja']['pago_proveedores'], 2) . '</td></tr>
+                <tr><td>Retiros y gastos: -</td><td class="right">$' . number_format($corte['dinero_caja']['salidas_caja'], 2) . '</td></tr>
                 <tr><td class="bold">Total:</td><td class="right bold">$' . number_format($corte['dinero_caja']['total'], 2) . '</td></tr>
             </table>
 

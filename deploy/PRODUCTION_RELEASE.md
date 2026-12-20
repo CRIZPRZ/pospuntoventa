@@ -69,9 +69,25 @@ php artisan up
 `PlanesSeeder` usa `updateOrCreate`: sincroniza Básico, Pro e Ilimitado sin
 eliminar planes manuales ni empresas.
 
+## 2.0 Cron del scheduler
+
+Sin esto no corren `desktop:sync` (trae los instalables de GitHub), `fiscor:sync` ni el resto de tareas.
+Comprobar que existe una sola línea, en el crontab del usuario que ejecuta la app:
+
+```bash
+crontab -l | grep schedule:run
+```
+
+Debe ser:
+
+```cron
+* * * * * cd /var/www/pos && php artisan schedule:run >> /dev/null 2>&1
+```
+
 ## 2.1 Límite de subida de archivos (instalador desktop)
 
-El panel de superadmin sube el instalador `.exe` de EventPOS (`POST /api/superadmin/desktop-installer`),
+Los instalables se generan en GitHub desde Superadmin → Instalable (`GITHUB_DESKTOP_TOKEN` en `.env`; requiere el cron
+del scheduler). Como respaldo, el panel también sube el `.exe` a mano (`POST /api/superadmin/desktop-releases/subir`),
 que suele pesar 60-150+ MB. PHP-FPM y Nginx en el servidor traen por defecto límites de subida
 mucho menores (a menudo 2-20 MB) — sin este paso, la subida falla con un error genérico.
 

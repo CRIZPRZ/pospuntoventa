@@ -5,13 +5,15 @@ namespace App\Http\Controllers\Api;
 use App\Models\CampoProducto;
 use App\Models\Categoria;
 use App\Models\Marca;
+use App\Models\ImportacionProducto;
 use App\Models\Producto;
-use App\Models\Proveedor;
+use App\Services\ImportacionProductosService;
 use App\Services\InventarioService;
 use App\Services\MercadoLibreService;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 
@@ -20,7 +22,7 @@ class ProductoController extends Controller
     use ScopesBySucursal;
 
     // Relaciones que siempre acompañan a un producto en las respuestas.
-    private const RELACIONES = ['categoria', 'marca', 'proveedor', 'mercadoLibre'];
+    private const RELACIONES = ['categoria', 'marca', 'proveedor', 'proveedores:id,nombre', 'mercadoLibre'];
 
     public function __construct(private MercadoLibreService $meliService)
     {
@@ -64,7 +66,8 @@ class ProductoController extends Controller
         }
 
         if ($request->filled('proveedor_id')) {
-            $query->where('proveedor_id', $request->integer('proveedor_id'));
+            // Cualquiera de sus proveedores, no solo el principal.
+            $query->whereHas('proveedores', fn ($q) => $q->where('proveedores.id', $request->integer('proveedor_id')));
         }
 
         // Filtros de estado: van aquí y no en el frontend, que solo tiene la página actual.
@@ -105,7 +108,14 @@ class ProductoController extends Controller
     {
         $data = $this->validated($request);
         $data['sucursal_id'] = $this->sucursalId();
-        $producto = Producto::create($data)->load(self::RELACIONES);
+        $proveedores = self::extraerProveedores($data);
+        $producto = DB::transaction(function () use ($data, $proveedores) {
+            $producto = Producto::create($data);
+            if ($proveedores !== null) {
+                $producto->guardarProveedores($producto->proveedor_id, $proveedores);
+            }
+            return $producto;
+        })->load(self::RELACIONES);
 
         return response()->json($producto, 201);
     }
@@ -118,10 +128,25 @@ class ProductoController extends Controller
     public function update(Request $request, Producto $producto)
     {
         $data = $this->validated($request, $producto);
+        $proveedores = self::extraerProveedores($data);
         $motivo = $request->validate(['motivo_stock' => ['nullable', 'string', 'max:255']])['motivo_stock'] ?? null;
         InventarioService::con(
             ['tipo' => 'ajuste', 'referencia' => 'Edición de producto', 'nota' => $motivo],
-            fn () => $producto->update($data)
+            fn () => DB::transaction(function () use ($producto, $data, $proveedores) {
+                // Cliente que solo conoce `proveedor_id` (app de escritorio anterior): cambiarlo reemplaza
+                // al único que tenía; si hay varios, los demás se conservan.
+                if ($proveedores === null && array_key_exists('proveedor_id', $data) && (int) $data['proveedor_id'] !== (int) $producto->proveedor_id) {
+                    $actuales = $producto->proveedores()->pluck('producto_proveedor.ultimo_costo', 'proveedores.id')->all();
+                    if (count($actuales) <= 1 || !$data['proveedor_id']) {
+                        unset($actuales[$producto->proveedor_id]);
+                    }
+                    $proveedores = ($data['proveedor_id'] ? [(int) $data['proveedor_id'] => $actuales[$data['proveedor_id']] ?? null] : []) + $actuales;
+                }
+                $producto->update($data);
+                if ($proveedores !== null) {
+                    $producto->guardarProveedores($producto->proveedor_id, $proveedores);
+                }
+            })
         );
         $producto = $producto->fresh(self::RELACIONES);
 
@@ -190,120 +215,86 @@ class ProductoController extends Controller
         return $this->index($request);
     }
 
+    /** Vista previa de la importación: mismos renglones que `importar`, sin guardar nada. */
+    public function importarPrevia(Request $request)
+    {
+        $data = $request->validate(['productos' => ['required', 'array', 'min:1', 'max:5000']]);
+
+        return response()->json((new ImportacionProductosService($this->sucursalId()))->previa($data['productos']));
+    }
+
+    /**
+     * { productos: [...], archivo?, importacion_id? }. Los archivos grandes llegan en partes: la primera respuesta
+     * trae `importacion_id` y las siguientes lo mandan para quedar en la misma importación (y revertirse juntas).
+     */
     public function importar(Request $request)
     {
-        $request->validate([
-            'productos'                   => ['required', 'array', 'min:1', 'max:5000'],
-            'productos.*.nombre'          => ['required', 'string', 'max:255'],
-            'productos.*.precio'          => ['nullable', 'numeric', 'min:0'],
-            'productos.*.precio_mayoreo'  => ['nullable', 'numeric', 'min:0'],
-            'productos.*.precio_compra'   => ['nullable', 'numeric', 'min:0'],
-            'productos.*.stock'           => ['nullable', 'integer', 'min:0'],
-            'productos.*.stock_minimo'    => ['nullable', 'integer', 'min:0'],
-            'productos.*.codigo_barras'   => ['nullable', 'string', 'max:255'],
-            'productos.*.categoria'       => ['nullable', 'string', 'max:255'],
-            'productos.*.marca'           => ['nullable', 'string', 'max:255'],
-            'productos.*.proveedor'       => ['nullable', 'string', 'max:255'],
-            'productos.*.atributos'       => ['nullable', 'array'],
+        $data = $request->validate([
+            'productos'      => ['required', 'array', 'min:1', 'max:5000'],
+            'archivo'        => ['nullable', 'string', 'max:255'],
+            'importacion_id' => ['nullable', 'integer'],
         ]);
 
-        $creados      = 0;
-        $actualizados = 0;
-        $errores      = [];
-        $catCache     = [];
-        $marcaCache   = [];
-        $provCache    = [];
-        $sucursalId   = $this->sucursalId();
+        $importacion = empty($data['importacion_id'])
+            ? ImportacionProducto::create(['sucursal_id' => $this->sucursalId(), 'user_id' => $request->user()?->id, 'archivo' => $data['archivo'] ?? null])
+            : $this->applySucursalScope(ImportacionProducto::whereNull('revertida_at'))->findOrFail($data['importacion_id']);
 
-        // Kardex: altas y cambios de stock de esta importación quedan como 'importacion'.
-        InventarioService::con(['tipo' => 'importacion', 'referencia' => 'Importación Excel'], function () use ($request, &$creados, &$actualizados, &$errores, &$catCache, &$marcaCache, &$provCache, $sucursalId) {
-            foreach ($request->productos as $indm => $item) {
-                try {
-                    $categoriaId = null;
-                    if (!empty($item['categoria'])) {
-                        $nombre = trim($item['categoria']);
-                        if (!isset($catCache[$nombre])) {
-                            $catCache[$nombre] = Categoria::firstOrCreate(
-                                ['nombre' => $nombre, 'sucursal_id' => $sucursalId],
-                                ['descripcion' => null, 'color' => '#2563eb', 'activo' => true]
-                            )->id;
-                        }
-                        $categoriaId = $catCache[$nombre];
-                    }
+        return response()->json((new ImportacionProductosService($this->sucursalId()))->importar($importacion, $data['productos']));
+    }
 
-                    $marcaId = null;
-                    if (!empty($item['marca'])) {
-                        $nombre = trim($item['marca']);
-                        $marcaCache[$nombre] ??= Marca::firstOrCreate(
-                            ['nombre' => $nombre, 'sucursal_id' => $sucursalId],
-                            ['descripcion' => null, 'color' => '#6366f1', 'activo' => true]
-                        )->id;
-                        $marcaId = $marcaCache[$nombre];
-                    }
+    public function importaciones()
+    {
+        return response()->json($this->applySucursalScope(
+            ImportacionProducto::with('user:id,name')->where(fn ($q) => $q->where('creados', '>', 0)->orWhere('actualizados', '>', 0))
+        )->latest('id')->limit(30)->get());
+    }
 
-                    $proveedorId = null;
-                    if (!empty($item['proveedor'])) {
-                        $nombre = trim($item['proveedor']);
-                        if (!isset($provCache[$nombre])) {
-                            $provCache[$nombre] = Proveedor::firstOrCreate(
-                                ['nombre' => $nombre, 'sucursal_id' => $sucursalId],
-                                ['activo' => true]
-                            )->id;
-                        }
-                        $proveedorId = $provCache[$nombre];
-                    }
+    /** Qué pasaría al revertir; no cambia nada. */
+    public function importacionPlan(int $importacion)
+    {
+        $imp = $this->applySucursalScope(ImportacionProducto::query())->findOrFail($importacion);
+        abort_if($imp->revertida_at !== null, 422, 'Esta importación ya se revirtió.');
 
-                    $data = [
-                        'nombre'        => $item['nombre'],
-                        'precio'        => $item['precio'] ?? 0,
-                        'precio_mayoreo' => $item['precio_mayoreo'] ?? null,
-                        'precio_compra' => $item['precio_compra'] ?? 0,
-                        'stock'         => $item['stock'] ?? 0,
-                        'stock_minimo'  => $item['stock_minimo'] ?? 0,
-                        'codigo_barras' => $item['codigo_barras'] ?? null,
-                        'categoria_id'  => $categoriaId,
-                        'proveedor_id'  => $proveedorId,
-                        // Solo si el archivo trae marca: no borrar la marca de un producto existente.
-                        ...($marcaId ? ['marca_id' => $marcaId] : []),
-                        'sucursal_id'   => $sucursalId,
-                        'activo'        => true,
-                    ];
+        return response()->json(ImportacionProductosService::resumen((new ImportacionProductosService($this->sucursalId()))->plan($imp)));
+    }
 
-                    // Campos personalizados: se combinan con los que ya tenga el producto (no se borran los que no vienen).
-                    $existente = !empty($item['codigo_barras']) ? Producto::where('codigo_barras', $item['codigo_barras'])->first() : null;
-                    if (!empty($item['atributos'])) {
-                        $data['atributos'] = self::normalizarAtributos($item['atributos'], $existente?->atributos ?? [], false) ?: null;
-                    }
+    public function revertirImportacion(Request $request, int $importacion)
+    {
+        $imp = $this->applySucursalScope(ImportacionProducto::query())->findOrFail($importacion);
+        set_time_limit(300);
 
-                    if (!empty($item['codigo_barras'])) {
-                        $producto = Producto::updateOrCreate(
-                            ['codigo_barras' => $item['codigo_barras']],
-                            $data
-                        );
-                        $producto->wasRecentlyCreated ? $creados++ : $actualizados++;
-                    } else {
-                        Producto::create($data);
-                        $creados++;
-                    }
-                } catch (\Exception $e) {
-                    $errores[] = [
-                        'fila'   => $indm + 1,
-                        'nombre' => $item['nombre'] ?? '?',
-                        'error'  => $e->getMessage(),
-                    ];
-                }
-            }
-        });
+        return response()->json((new ImportacionProductosService($imp->sucursal_id))->revertir($imp, $request->user()?->id));
+    }
 
-        return response()->json([
-            'creados'     => $creados,
-            'actualizados' => $actualizados,
-            'errores'     => $errores,
-        ]);
+    /**
+     * Saca `proveedores` de los datos validados como [id => último costo]; null si no vino.
+     * El principal (`proveedor_id`) siempre forma parte de la lista.
+     */
+    private static function extraerProveedores(array &$data): ?array
+    {
+        $lista = $data['proveedores'] ?? null;
+        unset($data['proveedores']);
+        if ($lista === null) {
+            return null;
+        }
+        $costos = [];
+        foreach ($lista as $p) {
+            $costos[(int) $p['id']] = isset($p['costo']) ? round((float) $p['costo'], 2) : null;
+        }
+        if (!empty($data['proveedor_id'])) {
+            $costos += [(int) $data['proveedor_id'] => null];
+        }
+        return $costos;
     }
 
     private function validated(Request $request, ?Producto $producto = null): array
     {
+        if (is_string($request->input('proveedores'))) {
+            // FormData (producto con fotos) lo manda como JSON.
+            $request->merge(['proveedores' => json_decode($request->input('proveedores'), true)]);
+        }
+        $delNegocio = fn () => Rule::exists('proveedores', 'id')->where('empresa_id', app()->bound('tenant_id') ? app('tenant_id') : 0);
+
         $data = $request->validate([
             'nombre' => ['required', 'string', 'max:255'],
             'descripcion' => ['nullable', 'string'],
@@ -318,7 +309,10 @@ class ProductoController extends Controller
             'categoria' => ['nullable', 'string', 'max:255'],
             'marca_id' => ['nullable', 'integer', Rule::exists('marcas', 'id')->where('empresa_id', app()->bound('tenant_id') ? app('tenant_id') : 0)],
             'marca' => ['nullable', 'string', 'max:255'],
-            'proveedor_id' => ['nullable', 'exists:proveedores,id'],
+            'proveedor_id' => ['nullable', 'integer', $delNegocio()],
+            'proveedores' => ['nullable', 'array', 'max:20'],
+            'proveedores.*.id' => ['required', 'integer', 'distinct', $delNegocio()],
+            'proveedores.*.costo' => ['nullable', 'numeric', 'min:0', 'max:99999999'],
             'precio' => ['required', 'numeric', 'min:0'],
             'precio_mayoreo' => ['nullable', 'numeric', 'min:0'],
             'precio_compra' => ['nullable', 'numeric', 'min:0'],

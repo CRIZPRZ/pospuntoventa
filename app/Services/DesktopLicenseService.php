@@ -124,7 +124,7 @@ class DesktopLicenseService
         ])->save();
     }
 
-    public function validateDevice(License $license, string $deviceUuid, ?string $fingerprint = null): LicenseDevice
+    public function validateDevice(License $license, string $deviceUuid, ?string $fingerprint = null, ?string $appVersion = null): LicenseDevice
     {
         $device = $license->devices()->where('device_uuid', $deviceUuid)->first();
 
@@ -140,8 +140,10 @@ class DesktopLicenseService
             throw new DesktopLicenseException('device_revoked', 'La huella del dispositivo no coincide con la licencia registrada.');
         }
 
+        // La versión cambia sola al actualizarse; la de la activación ya no es la real.
         $device->forceFill([
             'last_seen_at' => now(),
+            'app_version' => $appVersion ?? $device->app_version,
         ])->save();
 
         $license->forceFill([

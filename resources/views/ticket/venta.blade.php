@@ -98,7 +98,7 @@
   {{-- META --}}
   <div class="meta-grid">
     <div class="meta-cell">
-      <div class="meta-row">Fecha: <strong>{{ $venta->created_at->setTimezone('America/Mexico_City')->format('d/m/Y H:i') }}</strong></div>
+      <div class="meta-row">Fecha: <strong>{{ $venta->created_at->setTimezone('America/Mexico_City')->format($venta->capturada_at ? 'd/m/Y' : 'd/m/Y H:i') }}</strong></div>
       @if($venta->user)<div class="meta-row">Cajero: <strong>{{ $venta->user->name }}</strong></div>@endif
     </div>
     <div class="meta-cell">
@@ -148,7 +148,7 @@
   {{-- FOOTER --}}
   <div class="footer">
     <div class="thanks">¡Gracias por tu compra!</div>
-    <div class="sub">Conserva este comprobante · {{ $venta->created_at->setTimezone('America/Mexico_City')->format('d/m/Y H:i') }}</div>
+    <div class="sub">Conserva este comprobante · {{ $venta->created_at->setTimezone('America/Mexico_City')->format($venta->capturada_at ? 'd/m/Y' : 'd/m/Y H:i') }}</div>
     @if(!empty($documentos['pie_pagina']))<div class="sub" style="margin-top:6px">{{ $documentos['pie_pagina'] }}</div>@endif
   </div>
 

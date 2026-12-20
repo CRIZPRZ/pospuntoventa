@@ -27,7 +27,7 @@ Todos los caminos que llaman `Producto::create` / `update`:
 | Camino | Archivo | Notas |
 |---|---|---|
 | Formulario de producto (crear/editar) | `ProductoController::store` / `update` → `validated()` | Acepta `marca_id` o `marca` (nombre → firstOrCreate) |
-| Importar Excel | `ProductoController::importar` | Columna `marca` por nombre, con caché; no borra la marca si el archivo no la trae |
+| Importar Excel (y vista previa y revertir) | `ImportacionProductosService`: `REGLAS`, `CAMPOS` (lo que se revierte), `diferencias()` (vista previa); etiqueta en `VistaPreviaImportacion.jsx` | Columna `marca` por nombre; lo que no viene en el archivo no se toca |
 | Surtir desde foto del ticket | `TicketCompraService::confirmar` + validación en `TicketCompraController::confirmar` | Nuevos: `nuevo.marca_id` o `nuevo.marca`. Existentes: `categoria_id`/`marca_id` por renglón (llave presente = cambiar, null = quitar) |
 | Lectura del ticket con IA | `GeminiLectorTicket` (prompt, schema, `limpiar`) + `TicketCompraService::emparejar` (`resolverMarca`) | Devuelve `marca: {id, nombre}` |
 | Importar desde Mercado Libre | `MercadoLibreService::importarProductos` → `marcaDesdeAtributos()` | Atributo `BRAND` de la publicación |
@@ -98,7 +98,7 @@ Datos extra que define cada negocio (Talla, Color, Material…). No hay columna 
 |---|---|
 | Catálogo + tipos (`texto`, `numero`, `lista`) | `app/Models/CampoProducto.php` (`normalizar()`), migración `2026_12_18_000002_create_campos_producto_table.php` |
 | CRUD | `CampoProductoController`, rutas `campos-producto` (GET `ver productos`, cambios `gestionar productos`) |
-| Guardar valores (formulario e importación) | `ProductoController::normalizarAtributos()` (desde `validated()` e `importar`) |
+| Guardar valores (formulario e importación) | `ProductoController::normalizarAtributos()` (desde `validated()` e `ImportacionProductosService`) |
 | Filtro y búsqueda | `ProductoController::index` (`campo_id` + `campo_valor`; `q` busca también en los valores) |
 | Frontend: API y utilidades | `src/api/camposProducto.js` (`valorCampo`, `adivinarTipo`) |
 | Frontend: administrar campos | `src/pages/productos/modals/CamposProductoModal.jsx` (botón **Campos** en Productos) |
@@ -109,3 +109,19 @@ Datos extra que define cada negocio (Talla, Color, Material…). No hay columna 
 
 No aplica: alta rápida (`CreateProductoModal`, se completan desde Productos), ticket con IA (el ticket no trae esos datos),
 Mercado Libre (sus atributos dependen de la categoría de ML), kardex y reportes (pendiente si se necesita).
+
+## 8. Varios proveedores (2026-12-19)
+
+`productos.proveedor_id` es el principal; todos (incluido ese) van en `producto_proveedor` con su `ultimo_costo`.
+
+| Qué | Dónde |
+|---|---|
+| Modelo | `Producto::proveedores()`, `guardarProveedores()`, `ligarProveedor()`; `Proveedor::productos()` |
+| Formulario y filtro | `ProductoController::validated` / `extraerProveedores` / `index` |
+| Importar Excel | `ImportacionProductosService` (`otros_proveedores`), `schemas.js` |
+| Surtir y ticket | `InventarioService::registrarEntrada`, `TicketCompraService::confirmar` |
+| Frontend | `modals/ProveedoresProducto.jsx`, `utils/proveedores.js`, `Productos.jsx` (+N), `exportarInventario.js`, `Inventario.jsx` (costo sugerido), `api/productos.js` (JSON en FormData) |
+| Tests | `tests/Feature/ProveedoresMultiplesTest.php` |
+
+No aplica: alta rápida (`CreateProductoModal`: un proveedor; los demás se agregan desde Productos), cortes (solo el principal,
+para no duplicar la venta), reportes y kardex (no filtran por proveedor), Mercado Libre.

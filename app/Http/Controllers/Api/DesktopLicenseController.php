@@ -82,6 +82,7 @@ class DesktopLicenseController extends Controller
             'license_key' => ['required', 'string', 'max:80'],
             'device_uuid' => ['required', 'string', 'max:120'],
             'fingerprint' => ['nullable', 'string', 'max:255'],
+            'app_version' => ['nullable', 'string', 'max:40'],
         ]);
 
         $license = License::with('empresa.plan', 'empresa.modulos')
@@ -92,7 +93,7 @@ class DesktopLicenseController extends Controller
             throw new DesktopLicenseException('invalid_license_key', 'La llave de licencia no es válida.');
         }
 
-        $device = $this->service->validateDevice($license, $data['device_uuid'], $data['fingerprint'] ?? null);
+        $device = $this->service->validateDevice($license, $data['device_uuid'], $data['fingerprint'] ?? null, $data['app_version'] ?? null);
 
         return response()->json([
             'data' => $this->service->buildResponse($license->fresh(), $device),

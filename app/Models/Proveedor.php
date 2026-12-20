@@ -5,7 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
-use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 class Proveedor extends Model
 {
@@ -37,8 +37,9 @@ class Proveedor extends Model
         });
     }
 
-    public function productos(): HasMany
+    /** Productos que surte, como principal o adicional. */
+    public function productos(): BelongsToMany
     {
-        return $this->hasMany(Producto::class);
+        return $this->belongsToMany(Producto::class, 'producto_proveedor')->withPivot('ultimo_costo')->withTimestamps();
     }
 }

@@ -25,7 +25,7 @@ class VentaController extends Controller
     public function index(Request $request)
     {
         $query = $this->applySucursalScope(
-            Venta::with(['user', 'cliente', 'canceladoPor'])->withCount('items')->latest()
+            Venta::with(['user', 'cliente', 'canceladoPor'])->withCount('items')->latest()->latest('id')
         );
 
         if ($request->filled('q')) {
@@ -60,7 +60,13 @@ class VentaController extends Controller
             $query->where('cfdi_status', $request->cfdi_status);
         }
 
-        return response()->json($query->paginate($request->integer('per_page', 50)));
+        // Totales de TODO el filtro (no solo de la página), sin ventas canceladas.
+        $resumen = $query->clone()->toBase()->where('estado', '!=', 'cancelada')
+            ->reorder()->select([])->selectRaw('COUNT(*) as ventas, COALESCE(SUM(total), 0) as monto')->first();
+
+        return response()->json($query->paginate($request->integer('per_page', 50))->toArray() + [
+            'resumen' => ['ventas' => (int) $resumen->ventas, 'monto' => round((float) $resumen->monto, 2)],
+        ]);
     }
 
     public function store(Request $request)
@@ -84,27 +90,45 @@ class VentaController extends Controller
             'pagos.*.cambio' => ['nullable', 'numeric', 'min:0'],
             'pagos.*.referencia' => ['nullable', 'string', 'max:255'],
             'puntos_canjeados' => ['nullable', 'integer', 'min:0'],
+            // Venta de un día anterior (libreta): no usa caja y queda en su día.
+            'fecha_venta' => ['nullable', 'date_format:Y-m-d'],
+            'descontar_stock' => ['nullable', 'boolean'],
         ]);
+
+        $fechaVenta = $data['fecha_venta'] ?? null;
+        $descontarStock = true;
+        if ($fechaVenta) {
+            if (! $request->user()->hasRole('admin')) {
+                return response()->json(['message' => 'Solo el administrador puede registrar ventas de días anteriores.'], 403);
+            }
+            if ($fechaVenta >= Fechas::hoy()) {
+                return response()->json(['message' => 'Elige un día anterior a hoy.'], 422);
+            }
+            if ($fechaVenta < now(Fechas::tz())->subYear()->toDateString()) {
+                return response()->json(['message' => 'Solo se pueden registrar ventas de hasta un año atrás.'], 422);
+            }
+            $descontarStock = (bool) ($data['descontar_stock'] ?? true);
+        }
 
         if ($data['tipo_pago'] === 'credito' && empty($data['cliente_id'])) {
             return response()->json(['message' => 'Selecciona un cliente para ventas a crédito'], 422);
         }
 
-        $caja = Caja::where('user_id', $request->user()->id)
+        $caja = $fechaVenta ? null : Caja::where('user_id', $request->user()->id)
             ->where('estado', 'abierta')
             ->latest('abierta_at')
             ->first();
 
-        if (! $caja) {
+        if (! $caja && ! $fechaVenta) {
             return response()->json(['message' => 'Debes abrir caja antes de vender'], 422);
         }
 
-        $venta = DB::transaction(function () use ($request, $data, $caja) {
-            $items = collect($data['items'])->map(function ($item) {
+        $venta = DB::transaction(function () use ($request, $data, $caja, $fechaVenta, $descontarStock) {
+            $items = collect($data['items'])->map(function ($item) use ($descontarStock) {
                 $producto = Producto::lockForUpdate()->findOrFail($item['producto_id']);
                 $cantidad = (int) $item['cantidad'];
 
-                if ($producto->control_stock && $producto->stock < $cantidad) {
+                if ($descontarStock && $producto->control_stock && $producto->stock < $cantidad) {
                     abort(422, "Stock insuficiente para {$producto->nombre}");
                 }
 
@@ -151,9 +175,9 @@ class VentaController extends Controller
                 }
             }
 
-            $venta = Venta::create([
+            $venta = new Venta([
                 'user_id'     => $request->user()->id,
-                'caja_id'     => $caja->id,
+                'caja_id'     => $caja?->id,
                 'sucursal_id' => $this->sucursalId(),
                 'cliente_id'  => $data['cliente_id'] ?? null,
                 'subtotal'    => $subtotal,
@@ -163,7 +187,14 @@ class VentaController extends Controller
                 'tipo_pago'   => $data['tipo_pago'],
                 'estado'      => 'completada',
                 'notas'       => $data['notas'] ?? null,
+                'capturada_at'     => $fechaVenta ? now() : null,
+                'stock_descontado' => $descontarStock,
             ]);
+            if ($fechaVenta) {
+                // Mediodía del negocio: no se sabe la hora y así cae en su día en reportes y cortes.
+                $venta->created_at = Fechas::inicioDia($fechaVenta)->addHours(12);
+            }
+            $venta->save();
 
             foreach ($items as $item) {
                 $venta->items()->create([
@@ -176,9 +207,10 @@ class VentaController extends Controller
                     'subtotal' => $item['subtotal'],
                 ]);
 
-                if ($item['producto']->control_stock) {
+                if ($descontarStock && $item['producto']->control_stock) {
                     InventarioService::con(
-                        ['tipo' => 'venta', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $item['producto']->precio_compra],
+                        ['tipo' => 'venta', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $item['producto']->precio_compra,
+                            'nota' => $fechaVenta ? 'Venta del ' . date('d/m/Y', strtotime($fechaVenta)) . ' capturada después' : null],
                         fn () => $item['producto']->decrement('stock', $item['cantidad'])
                     );
                 }
@@ -217,12 +249,17 @@ class VentaController extends Controller
 
             $venta->update(['puntos_ganados' => $puntosGanados, 'puntos_canjeados' => $puntosCanjeados]);
 
-            $this->actualizarCaja($caja, $data['tipo_pago'], $total);
+            if ($caja) {
+                $this->actualizarCaja($caja, $data['tipo_pago'], $total);
+            }
 
             return $venta->load(['user', 'cliente', 'items.producto', 'pagos']);
         });
 
-        VentaCompletada::dispatch($venta);
+        // Solo sincroniza existencias con Mercado Libre: sin descuento no hay nada que mandar.
+        if ($descontarStock) {
+            VentaCompletada::dispatch($venta);
+        }
 
         return response()->json($venta, 201);
     }
@@ -254,7 +291,7 @@ class VentaController extends Controller
             $venta->load(['items.producto', 'caja', 'cliente']);
 
             foreach ($venta->items as $item) {
-                if ($item->producto?->control_stock) {
+                if ($venta->stock_descontado && $item->producto?->control_stock) {
                     InventarioService::con(
                         ['tipo' => 'cancelacion', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $item->costo_unitario, 'nota' => $request->input('motivo')],
                         fn () => $item->producto->increment('stock', $item->cantidad)

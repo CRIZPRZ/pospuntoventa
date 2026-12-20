@@ -67,6 +67,16 @@ class SuperAdminDesktopLicenseTest extends TestCase
         ]);
     }
 
+    public function test_validar_actualiza_la_version_del_equipo(): void
+    {
+        [$empresa] = $this->createEmpresaAndSuperadmin();
+        $this->activateSampleDevice($empresa);
+        $body = ['license_key' => \App\Models\License::where('empresa_id', $empresa->id)->value('license_key'), 'device_uuid' => 'desktop-001'];
+
+        $this->postJson('/api/desktop/license/validate', $body + ['app_version' => '1.0.3'])->assertOk()->assertJsonPath('data.device.app_version', '1.0.3');
+        $this->postJson('/api/desktop/license/validate', $body)->assertOk()->assertJsonPath('data.device.app_version', '1.0.3'); // app anterior no la borra
+    }
+
     private function activateSampleDevice(Empresa $empresa): void
     {
         $service = app(DesktopLicenseService::class);

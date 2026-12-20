@@ -236,6 +236,7 @@ class TicketCompraService
             $aprendidos = 0;
 
             foreach ($lineas as $l) {
+                $ligar = true;
                 $costo = isset($l['costo_unitario']) && $l['costo_unitario'] !== null ? round((float) $l['costo_unitario'], 2) : null;
 
                 if (!empty($l['producto_id'])) {
@@ -282,6 +283,8 @@ class TicketCompraService
                         'control_stock' => true,
                     ]);
                     $productoId = $producto->id;
+                    // Si en el renglón se eligió otro proveedor (o "sin proveedor"), no agregar el del ticket.
+                    $ligar = (int) $producto->proveedor_id === (int) $proveedorId;
                     $creados++;
                 }
 
@@ -294,7 +297,7 @@ class TicketCompraService
                     $aprendidos++;
                 }
 
-                $items[] = ['producto_id' => $productoId, 'cantidad' => (int) $l['cantidad'], 'costo_unitario' => $costo];
+                $items[] = ['producto_id' => $productoId, 'cantidad' => (int) $l['cantidad'], 'costo_unitario' => $costo, 'ligar_proveedor' => $ligar];
             }
 
             $entrada = $this->inventario->registrarEntrada($items, $proveedorId, $nota, $actualizarCosto, $userId);

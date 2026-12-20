@@ -13,6 +13,9 @@ Schedule::command('ml:refresh-token')->hourly();
 // Facturas de EventPOS que Fiscor sigue timbrando: guardar UUID/XML y mandar correo.
 Schedule::command('fiscor:sync')->everyMinute()->withoutOverlapping(5);
 
+// Instalable de Windows: traer de GitHub las versiones que se están generando (en segundo plano: descarga ~110 MB).
+Schedule::command('desktop:sync')->everyMinute()->withoutOverlapping(15)->runInBackground();
+
 // Vencer cotizaciones cuya fecha_vencimiento ya pasó
 Schedule::call(function () {
     \App\Models\Cotizacion::withoutGlobalScopes()

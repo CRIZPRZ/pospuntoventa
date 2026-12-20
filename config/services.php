@@ -70,6 +70,13 @@ return [
         'timeout'    => (int) env('FISCOR_TIMEOUT', 20),
     ],
 
+    // Instalable de Windows: clave de GitHub limitada al repo del frontend, permiso "Actions: Read and write".
+    'github_desktop' => [
+        'token' => env('GITHUB_DESKTOP_TOKEN'),
+        'repo'  => env('GITHUB_DESKTOP_REPO', 'CRIZPRZ/pospuntoventa-front'),
+        'ref'   => env('GITHUB_DESKTOP_REF', 'main'),
+    ],
+
     'facturama' => [
         'user'     => env('FACTURAMA_USER'),
         'password' => env('FACTURAMA_PASSWORD'),

@@ -96,7 +96,8 @@ class InventarioService
      * Entrada de mercancía (surtido): suma varias piezas de varios productos en
      * una sola operación y deja un movimiento 'entrada' por producto.
      *
-     * @param  array<int, array{producto_id:int, cantidad:int, costo_unitario?:float|null}>  $items
+     * @param  array<int, array{producto_id:int, cantidad:int, costo_unitario?:float|null, ligar_proveedor?:bool}>  $items
+     *         `ligar_proveedor: false` = no agregar el proveedor de la entrada a ese producto.
      */
     public function registrarEntrada(array $items, ?int $proveedorId, ?string $nota, bool $actualizarCosto, ?int $userId): EntradaMercancia
     {
@@ -105,8 +106,9 @@ class InventarioService
             $porProducto = [];
             foreach ($items as $item) {
                 $id = (int) $item['producto_id'];
-                $porProducto[$id] ??= ['cantidad' => 0, 'costo_unitario' => null];
+                $porProducto[$id] ??= ['cantidad' => 0, 'costo_unitario' => null, 'ligar' => true];
                 $porProducto[$id]['cantidad'] += (int) $item['cantidad'];
+                $porProducto[$id]['ligar'] = $porProducto[$id]['ligar'] && ($item['ligar_proveedor'] ?? true);
                 if (isset($item['costo_unitario']) && $item['costo_unitario'] !== '' && $item['costo_unitario'] !== null) {
                     $porProducto[$id]['costo_unitario'] = (float) $item['costo_unitario'];
                 }
@@ -123,7 +125,10 @@ class InventarioService
 
             foreach ($porProducto as $productoId => $dato) {
                 $producto = Producto::lockForUpdate()->findOrFail($productoId);
-                $costo = $dato['costo_unitario'] ?? (float) $producto->precio_compra;
+                // Sin costo capturado: a cuánto lo vendió ese proveedor la última vez; si no se sabe, el precio de compra.
+                $costo = $dato['costo_unitario'] ?? (float) (($proveedorId
+                    ? DB::table('producto_proveedor')->where(['producto_id' => $productoId, 'proveedor_id' => $proveedorId])->value('ultimo_costo')
+                    : null) ?? $producto->precio_compra);
 
                 self::con([
                     'tipo'           => 'entrada',
@@ -133,6 +138,14 @@ class InventarioService
                     'nota'           => $nota,
                     'user_id'        => $userId,
                 ], fn () => $producto->increment('stock', $dato['cantidad']));
+
+                // Comprarle a un proveedor lo agrega al producto (principal solo si no tenía).
+                if ($proveedorId && $dato['ligar']) {
+                    $producto->ligarProveedor($proveedorId, $dato['costo_unitario']);
+                    if (!$producto->proveedor_id) {
+                        $producto->update(['proveedor_id' => $proveedorId]);
+                    }
+                }
 
                 if ($actualizarCosto && $dato['costo_unitario'] !== null && (float) $producto->precio_compra !== $dato['costo_unitario']) {
                     $producto->update(['precio_compra' => $dato['costo_unitario']]);

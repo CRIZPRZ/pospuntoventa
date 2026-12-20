@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Models\Caja;
 use App\Models\Sucursal;
 use App\Http\Controllers\Controller;
+use App\Services\CajaDineroService;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -38,7 +39,8 @@ class CajaController extends Controller
             return response()->json(['message' => 'No hay caja abierta'], 404);
         }
 
-        return response()->json($caja);
+        // Lo que entró/salió por caja chica y grande cambia el efectivo que debe haber.
+        return response()->json($caja->toArray() + app(CajaDineroService::class)->resumenCaja($caja));
     }
 
     public function abrir(Request $request)
@@ -115,7 +117,10 @@ class CajaController extends Controller
         $userId = $request->user()->id;
 
         $caja = DB::transaction(function () use ($caja, $data, $userId) {
-            $esperado        = (float) $caja->fondo_inicial + (float) $caja->total_efectivo;
+            // Bloqueada: un retiro o una venta simultánea no puede quedar fuera del cierre.
+            $caja = Caja::lockForUpdate()->findOrFail($caja->id);
+            abort_if($caja->estado !== 'abierta', 422, 'Esta caja ya se cerró.');
+            $esperado        = app(CajaDineroService::class)->resumenCaja($caja)['efectivo_esperado'];
             $efectivoContado = (float) $data['efectivo_contado'];
             $observaciones   = collect([
                 $caja->observaciones,
@@ -128,7 +133,7 @@ class CajaController extends Controller
                 'cerrada_por'      => $userId,
                 'estado'           => 'cerrada',
                 'efectivo_contado' => $efectivoContado,
-                'diferencia'       => $efectivoContado - $esperado,
+                'diferencia'       => round($efectivoContado - $esperado, 2),
                 'observaciones'    => $observaciones,
             ]);
 

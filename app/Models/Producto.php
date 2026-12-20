@@ -6,7 +6,9 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 class Producto extends Model
@@ -73,6 +75,15 @@ class Producto extends Model
         static::updated(function (self $model) {
             if ($model->wasChanged('stock')) {
                 \App\Services\InventarioService::registrarCambio($model, (int) $model->getOriginal('stock'), (int) $model->stock, 'ajuste');
+            }
+        });
+
+        // El proveedor principal siempre está en producto_proveedor, venga de donde venga el cambio
+        // (formulario, importación, ticket…). El anterior se conserva como adicional.
+        static::created(fn (self $model) => $model->reflejarProveedorPrincipal());
+        static::updated(function (self $model) {
+            if ($model->wasChanged(['proveedor_id', 'precio_compra'])) {
+                $model->reflejarProveedorPrincipal();
             }
         });
     }
@@ -149,9 +160,56 @@ class Producto extends Model
         return $this->belongsTo(Marca::class);
     }
 
+    /** Proveedor principal (cortes, lista de surtido). */
     public function proveedor(): BelongsTo
     {
         return $this->belongsTo(Proveedor::class);
+    }
+
+    /** Todos sus proveedores, incluido el principal; `pivot.ultimo_costo` = a cuánto lo vendió cada uno. */
+    public function proveedores(): BelongsToMany
+    {
+        return $this->belongsToMany(Proveedor::class, 'producto_proveedor')->withPivot('ultimo_costo')->withTimestamps();
+    }
+
+    /**
+     * Reemplaza la lista de proveedores. Si el principal no está en la lista, lo es el primero.
+     *
+     * @param  array<int, float|null>  $costos  [proveedor_id => último costo]
+     */
+    public function guardarProveedores(?int $principalId, array $costos): void
+    {
+        $principalId = $principalId && array_key_exists($principalId, $costos) ? $principalId : array_key_first($costos);
+
+        if ((int) $this->proveedor_id !== (int) $principalId) {
+            $this->update(['proveedor_id' => $principalId]);
+        }
+        $this->proveedores()->sync(array_map(fn ($costo) => ['ultimo_costo' => $costo], $costos));
+        $this->reflejarProveedorPrincipal();
+    }
+
+    /** Liga un proveedor (sin quitar los demás) y, si se conoce, actualiza su último costo. */
+    public function ligarProveedor(int $proveedorId, ?float $costo = null): void
+    {
+        DB::table('producto_proveedor')->insertOrIgnore([
+            'producto_id' => $this->id, 'proveedor_id' => $proveedorId, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        if ($costo !== null) {
+            DB::table('producto_proveedor')->where(['producto_id' => $this->id, 'proveedor_id' => $proveedorId])
+                ->update(['ultimo_costo' => $costo, 'updated_at' => now()]);
+        }
+    }
+
+    /** Asegura la liga del principal. Con un solo proveedor, su costo ES el precio de compra del producto. */
+    private function reflejarProveedorPrincipal(): void
+    {
+        if (!$this->proveedor_id) {
+            return;
+        }
+        $this->ligarProveedor((int) $this->proveedor_id);
+        if ((float) $this->precio_compra > 0 && DB::table('producto_proveedor')->where('producto_id', $this->id)->count() === 1) {
+            $this->ligarProveedor((int) $this->proveedor_id, (float) $this->precio_compra);
+        }
     }
 
     public function movimientosInventario(): HasMany

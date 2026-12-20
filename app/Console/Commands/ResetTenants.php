@@ -40,6 +40,7 @@ class ResetTenants extends Command
         'permissions',
         'superadmin_config',
         'stripe_webhook_events',
+        'desktop_releases',
         'users',
         'personal_access_tokens',
     ];

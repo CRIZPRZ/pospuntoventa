@@ -200,6 +200,8 @@ return [
         'marca_id' => 'marca',
         'lineas.*.nuevo.marca_id' => 'marca',
         'proveedor_id' => 'proveedor',
+        'proveedores.*.id' => 'proveedor',
+        'proveedores.*.costo' => 'costo del proveedor',
         'producto_id' => 'producto',
         'cliente_id' => 'cliente',
         'sucursal_id' => 'sucursal',

@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\CotizacionController;
 use App\Http\Controllers\Api\PedidoController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CajaController;
+use App\Http\Controllers\Api\FondoCajaController;
 use App\Http\Controllers\Api\CategoriaController;
 use App\Http\Controllers\Api\MarcaController;
 use App\Http\Controllers\Api\ClienteController;
@@ -34,7 +35,7 @@ use App\Http\Controllers\Api\CamaraController;
 use App\Http\Controllers\Api\UbicacionController;
 use App\Http\Controllers\Api\AgentController;
 use App\Http\Controllers\Api\DesktopLicenseController;
-use App\Http\Controllers\Api\SuperAdmin\DesktopInstallerController;
+use App\Http\Controllers\Api\SuperAdmin\DesktopReleaseController;
 use Illuminate\Support\Facades\Route;
 
 Route::post('register', [RegisterController::class, 'register'])->middleware('throttle:register');
@@ -106,6 +107,10 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::delete('campos-producto/{campo}', [\App\Http\Controllers\Api\CampoProductoController::class, 'destroy']);
         Route::post('productos', [ProductoController::class, 'store']);
         Route::post('productos/importar', [ProductoController::class, 'importar']);
+        Route::post('productos/importar/previa', [ProductoController::class, 'importarPrevia']);
+        Route::get('importaciones-productos', [ProductoController::class, 'importaciones']);
+        Route::get('importaciones-productos/{importacion}', [ProductoController::class, 'importacionPlan']);
+        Route::post('importaciones-productos/{importacion}/revertir', [ProductoController::class, 'revertirImportacion']);
         Route::put('productos/{producto}', [ProductoController::class, 'update']);
         Route::delete('productos/{producto}', [ProductoController::class, 'destroy']);
         Route::post('productos/{producto}/imprimir-etiqueta', [ProductoController::class, 'imprimirEtiqueta']);
@@ -179,6 +184,16 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::post('cerrar', [CajaController::class, 'cerrar']);
         Route::get('cortes', [CajaController::class, 'cortes']);
         Route::get('cortes/{caja}', [CajaController::class, 'corte']);
+        // Caja chica, caja grande, etc. (crear/editar/cancelar: solo admin, en el controlador)
+        Route::middleware('can:gestionar caja')->group(function () {
+            Route::get('fondos', [FondoCajaController::class, 'index']);
+            Route::post('fondos', [FondoCajaController::class, 'store']);
+            Route::post('fondos/activar', [FondoCajaController::class, 'activar']);
+            Route::put('fondos/{fondo}', [FondoCajaController::class, 'update'])->whereNumber('fondo');
+            Route::get('movimientos', [FondoCajaController::class, 'movimientos']);
+            Route::post('movimientos', [FondoCajaController::class, 'registrar']);
+            Route::post('movimientos/{movimiento}/cancelar', [FondoCajaController::class, 'cancelar'])->whereNumber('movimiento');
+        });
     });
 
     // Cortes
@@ -405,6 +420,10 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     });
 });
 
+// Borrador del instalable: enlace firmado que entrega el panel de superadmin (vence en 2 h).
+Route::get('desktop-releases/{release}/borrador', [DesktopReleaseController::class, 'descargarBorrador'])
+    ->middleware(['signed:relative', 'throttle:20,1'])->name('desktop-releases.borrador');
+
 // SuperAdmin — solo accesible para is_superadmin = true
 Route::middleware(['auth:sanctum', 'superadmin'])->prefix('superadmin')->group(function () {
     Route::get('empresas', [SuperAdminEmpresaController::class, 'index']);
@@ -423,8 +442,12 @@ Route::middleware(['auth:sanctum', 'superadmin'])->prefix('superadmin')->group(f
     Route::put('empresas/{empresa}/license', [SuperAdminEmpresaController::class, 'updateLicense']);
     Route::post('empresas/{empresa}/license/devices/{deviceUuid}/revoke', [SuperAdminEmpresaController::class, 'revokeLicenseDevice']);
     Route::post('empresas/{empresa}/license/send-installer', [SuperAdminEmpresaController::class, 'sendInstallerEmail']);
-    Route::get('desktop-installer', [DesktopInstallerController::class, 'show']);
-    Route::post('desktop-installer', [DesktopInstallerController::class, 'upload']);
+    Route::get('desktop-releases', [DesktopReleaseController::class, 'index']);
+    Route::post('desktop-releases', [DesktopReleaseController::class, 'store'])->middleware('throttle:10,1');
+    Route::post('desktop-releases/subir', [DesktopReleaseController::class, 'subir']);
+    Route::post('desktop-releases/{release}/publicar', [DesktopReleaseController::class, 'publicar']);
+    Route::post('desktop-releases/{release}/retirar', [DesktopReleaseController::class, 'retirar']);
+    Route::delete('desktop-releases/{release}', [DesktopReleaseController::class, 'destroy']);
     Route::get('empresas/{empresa}/recargas', [SuscripcionFacturaController::class, 'indexRecargas']);
     Route::post('empresas/{empresa}/facturar-manual', [SuscripcionFacturaController::class, 'facturarManual']);
     Route::post('recargas/{recarga}/facturar', [SuscripcionFacturaController::class, 'facturarRecarga']);
