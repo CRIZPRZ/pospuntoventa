@@ -203,6 +203,8 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     // Caja
     Route::prefix('caja')->group(function () {
         Route::get('actual', [CajaController::class, 'actual']);
+        // Fondo mínimo para abrir: el cajero no puede leer /configuracion (gestionar configuracion).
+        Route::get('apertura', [CajaController::class, 'apertura']);
         Route::post('abrir', [CajaController::class, 'abrir']);
         Route::post('cerrar', [CajaController::class, 'cerrar']);
         Route::get('cortes', [CajaController::class, 'cortes']);

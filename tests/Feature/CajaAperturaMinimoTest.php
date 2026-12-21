@@ -51,4 +51,17 @@ class CajaAperturaMinimoTest extends TestCase
     {
         $this->assertSame(201, $this->abrir(1000)->getStatusCode());
     }
+
+    public function test_apertura_devuelve_el_minimo_configurado_sin_permiso_de_configuracion(): void
+    {
+        // El cajero no puede leer /configuracion: la pantalla usa /caja/apertura.
+        $sucursal = \App\Models\Sucursal::query()->create(['empresa_id' => $this->user->empresa_id, 'nombre' => 'Centro', 'activo' => true]);
+        $this->user->update(['sucursal_id' => $sucursal->id]);
+        \App\Models\ConfiguracionSucursal::query()->create(['empresa_id' => $this->user->empresa_id, 'sucursal_id' => $sucursal->id,
+            'config' => ['pos' => ['fondo_minimo_apertura' => '400']]]);
+
+        $this->actingAs($this->user, 'sanctum')->getJson('/api/caja/apertura')
+            ->assertOk()->assertJsonPath('fondo_minimo_apertura', 400);
+        $this->postJson('/api/caja/abrir', ['fondo_inicial' => 400])->assertCreated();
+    }
 }

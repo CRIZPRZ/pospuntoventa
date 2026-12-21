@@ -43,6 +43,14 @@ class CajaController extends Controller
         return response()->json($caja->toArray() + app(CajaDineroService::class)->resumenCaja($caja));
     }
 
+    /** Lo que necesita la pantalla Abrir caja. Mismo valor que valida abrir(). */
+    public function apertura()
+    {
+        $pos = app(ConfiguracionController::class)->mergedConfig()['pos'] ?? [];
+
+        return response()->json(['fondo_minimo_apertura' => (float) ($pos['fondo_minimo_apertura'] ?? 0)]);
+    }
+
     public function abrir(Request $request)
     {
         $data = $request->validate([
