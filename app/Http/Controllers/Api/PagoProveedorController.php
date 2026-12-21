@@ -72,7 +72,7 @@ class PagoProveedorController extends Controller
             'fecha'        => 'nullable|date',
         ]);
 
-        $fecha = $this->fechaPago($data['fecha'] ?? null);
+        $fecha = $this->fechaPago($data['fecha'] ?? null, $pagoProveedor->created_at);
         unset($data['fecha']);
         $pagoProveedor->fill($data);
         if ($fecha) {
@@ -85,13 +85,25 @@ class PagoProveedorController extends Controller
     }
 
     /**
-     * Fecha y hora real del pago, capturada en la hora del negocio. Se guarda en
-     * `created_at` porque listado, filtro por día y corte ya cuentan por esa columna.
+     * Fecha real del pago (día del negocio). Se guarda en `created_at` porque listado,
+     * filtro por día y corte ya cuentan por esa columna. Con solo día (`Y-m-d`): hoy = ahora,
+     * otro día = mediodía de ese día; al editar sin cambiar el día se conserva la hora.
+     * También acepta fecha y hora (`Y-m-d\TH:i`).
      */
-    private function fechaPago(?string $fecha): ?\Carbon\CarbonInterface
+    private function fechaPago(?string $fecha, ?\Carbon\CarbonInterface $actual = null): ?\Carbon\CarbonInterface
     {
         if (! $fecha) {
             return null;
+        }
+
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha)) {
+            if ($actual && $actual->copy()->tz(Fechas::tz())->toDateString() === $fecha) {
+                return null;
+            }
+            if ($fecha === Fechas::hoy()) {
+                return now();
+            }
+            $fecha .= ' 12:00';
         }
 
         $momento = \Illuminate\Support\Carbon::parse($fecha, Fechas::tz())->utc();

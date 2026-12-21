@@ -61,6 +61,22 @@ class PagoProveedorFechaTest extends TestCase
         $this->assertSame("{$dia} 18:05", Carbon::parse($pago->fresh()->created_at)->tz(Fechas::tz())->format('Y-m-d H:i'));
     }
 
+    public function test_solo_dia_queda_a_mediodia_y_editar_sin_cambiar_dia_conserva_la_hora(): void
+    {
+        $ayer = now(Fechas::tz())->subDay()->toDateString();
+        $this->pago(['fecha' => $ayer])->assertCreated();
+        $pago = PagoProveedor::query()->first();
+        $this->assertSame("{$ayer} 12:00", Carbon::parse($pago->created_at)->tz(Fechas::tz())->format('Y-m-d H:i'));
+
+        $this->pago(['fecha' => Fechas::hoy()])->assertCreated();
+        $this->assertTrue(Carbon::parse(PagoProveedor::query()->latest('id')->first()->created_at)->gt(now()->subMinute()));
+
+        $this->pago(['fecha' => "{$ayer}T07:15"])->assertCreated();
+        $conHora = PagoProveedor::query()->latest('id')->first();
+        $this->putJson("/api/pagos-proveedores/{$conHora->id}", ['concepto' => 'Otro', 'monto' => 5, 'metodo_pago' => 'efectivo', 'fecha' => $ayer])->assertOk();
+        $this->assertSame("{$ayer} 07:15", Carbon::parse($conHora->fresh()->created_at)->tz(Fechas::tz())->format('Y-m-d H:i'));
+    }
+
     public function test_rechaza_fecha_futura_o_muy_vieja(): void
     {
         $this->pago(['fecha' => now(Fechas::tz())->addDay()->format('Y-m-d\TH:i')])->assertStatus(422)->assertJsonValidationErrors('fecha');
