@@ -15,6 +15,8 @@ use App\Http\Controllers\Api\CajaController;
 use App\Http\Controllers\Api\FondoCajaController;
 use App\Http\Controllers\Api\CategoriaController;
 use App\Http\Controllers\Api\MarcaController;
+use App\Http\Controllers\Api\RepartoDineroController;
+use App\Http\Controllers\Api\MetaVentaController;
 use App\Http\Controllers\Api\ClienteController;
 use App\Http\Controllers\Api\ConfiguracionController;
 use App\Http\Controllers\Api\CortesController;
@@ -89,6 +91,8 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     // Surtir stock: 'registrar entradas' O 'gestionar productos' (se valida en el controlador).
     Route::post('productos/{producto}/agregar-stock', [ProductoController::class, 'agregarStock']);
     Route::post('inventario/entradas', [InventarioController::class, 'registrarEntrada']);
+    // Ajuste rápido de existencia desde el kardex ('gestionar productos', validado en el controlador)
+    Route::post('inventario/ajuste', [InventarioController::class, 'ajustar']);
     // Surtir desde la foto del ticket del proveedor (lectura con IA + revisión).
     Route::post('inventario/ticket/leer', [\App\Http\Controllers\Api\TicketCompraController::class, 'leer'])->middleware('throttle:ticket-ia');
     Route::post('inventario/ticket/confirmar', [\App\Http\Controllers\Api\TicketCompraController::class, 'confirmar']);
@@ -125,6 +129,23 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::post('categorias', [CategoriaController::class, 'store']);
         Route::put('categorias/{categoria}', [CategoriaController::class, 'update']);
         Route::delete('categorias/{categoria}', [CategoriaController::class, 'destroy']);
+    });
+
+    // Meta de venta del día/semana: la ve cualquier usuario del negocio (también el cajero en el POS)
+    Route::get('metas/avance', [MetaVentaController::class, 'avance']);
+
+    // Reparto de lo vendido entre deudas, gastos fijos y ahorro (solo registro, no mueve caja)
+    Route::middleware('can:ver reparto')->group(function () {
+        Route::get('reparto/apartados', [RepartoDineroController::class, 'apartados']);
+        Route::get('reparto/sugerencia', [RepartoDineroController::class, 'sugerencia']);
+        Route::get('reparto/repartos', [RepartoDineroController::class, 'index']);
+    });
+    Route::middleware('can:gestionar reparto')->group(function () {
+        Route::post('reparto/apartados', [RepartoDineroController::class, 'guardarApartado']);
+        Route::put('reparto/apartados/{apartado}', [RepartoDineroController::class, 'guardarApartado']);
+        Route::delete('reparto/apartados/{apartado}', [RepartoDineroController::class, 'borrarApartado']);
+        Route::post('reparto/repartos', [RepartoDineroController::class, 'store']);
+        Route::delete('reparto/repartos/{reparto}', [RepartoDineroController::class, 'destroy']);
     });
 
     // Marcas (mismo funcionamiento que categorías)
@@ -204,6 +225,9 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     Route::middleware('can:gestionar cortes')->group(function () {
         Route::post('cortes/generar', [CortesController::class, 'generar']);
     });
+
+    // Lo más vendido: Reportes y Dashboard (permiso 'ver reportes' o 'ver dashboard', validado en el controlador)
+    Route::get('reportes/estrellas', [ReportesController::class, 'estrellas']);
 
     // Reportes
     Route::middleware('can:ver reportes')->group(function () {

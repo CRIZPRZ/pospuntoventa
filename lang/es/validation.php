@@ -171,6 +171,12 @@ return [
     | Nombres legibles de los campos. Sin esto el mensaje diría "proveedor id".
     */
     'attributes' => [
+        'items.*.apartado_id' => 'apartado',
+        'pos.meta_diaria' => 'meta diaria',
+        'pos.meta_semanal' => 'meta semanal',
+        'items.*.monto' => 'monto',
+        'desde' => 'fecha inicial',
+        'hasta' => 'fecha final',
         'nombre' => 'nombre',
         'descripcion' => 'descripción',
         'email' => 'correo electrónico',

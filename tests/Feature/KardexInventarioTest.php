@@ -204,4 +204,34 @@ class KardexInventarioTest extends TestCase
 
         $this->getJson('/api/inventario/movimientos')->assertOk();
     }
+
+    public function test_ajuste_rapido_desde_kardex_y_busqueda_por_usuario_o_categoria(): void
+    {
+        foreach (['gestionar productos', 'ver inventario'] as $perm) {
+            Permission::findOrCreate($perm, 'web');
+        }
+        $this->user->givePermissionTo(['gestionar productos', 'ver inventario']);
+        Sanctum::actingAs($this->user);
+
+        $this->postJson('/api/inventario/ajuste', ['producto_id' => $this->a->id, 'existencia' => 7])
+            ->assertStatus(422)->assertJsonValidationErrors('motivo');
+        $this->postJson('/api/inventario/ajuste', ['producto_id' => $this->a->id, 'existencia' => 10, 'motivo' => 'Conteo'])
+            ->assertStatus(422)->assertJsonValidationErrors('existencia');
+        $this->postJson('/api/inventario/ajuste', ['producto_id' => $this->a->id, 'existencia' => 7, 'motivo' => 'Conteo físico'])
+            ->assertOk()->assertJsonPath('data.stock', 7);
+
+        $m = $this->movs($this->a)->last();
+        $this->assertSame('ajuste', $m->tipo);
+        $this->assertSame(-3, (int) $m->cantidad);
+        $this->assertSame(10, (int) $m->stock_antes);
+        $this->assertSame('Conteo físico', $m->nota);
+
+        // Búsqueda por nombre del usuario que hizo el movimiento
+        $this->getJson('/api/inventario/movimientos?q=Ana')->assertOk()->assertJsonPath('data.0.id', $m->id);
+        $this->getJson('/api/inventario/movimientos?q=NoExiste')->assertOk()->assertJsonCount(0, 'data');
+
+        $sinPermiso = User::query()->create(['name' => 'Caja', 'email' => 'caja-aj@example.test', 'password' => 'secret123', 'empresa_id' => $this->empresa->id]);
+        Sanctum::actingAs($sinPermiso);
+        $this->postJson('/api/inventario/ajuste', ['producto_id' => $this->a->id, 'existencia' => 1, 'motivo' => 'x'])->assertForbidden();
+    }
 }

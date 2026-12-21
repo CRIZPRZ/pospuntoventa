@@ -160,4 +160,24 @@ class ReportesCategoriaTest extends TestCase
         $otra = Empresa::query()->create(['nombre' => 'Otra', 'slug' => 'otra-rep', 'email' => 'otra-rep@example.test']);
         $this->assertSame(1, InventarioService::stockMinimoGeneral($otra->id));
     }
+
+    public function test_estrellas_producto_categoria_y_permiso(): void
+    {
+        $user = User::query()->where('email', 'rep-admin@example.test')->first();
+        \Spatie\Permission\Models\Permission::findOrCreate('ver dashboard', 'web');
+        \Laravel\Sanctum\Sanctum::actingAs($user);
+        $q = '?fecha_inicio=' . Fechas::hoy() . '&fecha_fin=' . Fechas::hoy();
+
+        $this->getJson('/api/reportes/estrellas' . $q)->assertForbidden();
+
+        $user->givePermissionTo('ver dashboard'); // el Dashboard también lo usa
+        $this->getJson('/api/reportes/estrellas' . $q)->assertOk()
+            ->assertJsonPath('total_piezas', 3)
+            ->assertJsonPath('producto_piezas.nombre', 'Viejo')       // 2 piezas
+            ->assertJsonPath('producto_piezas.porcentaje', 66.7)
+            ->assertJsonPath('producto_ingreso.ingreso', 100)
+            ->assertJsonPath('categoria.nombre', 'General')            // 100 vs 100: empate, gana la primera
+            ->assertJsonPath('categoria.porcentaje', 50)
+            ->assertJsonPath('marca', null);
+    }
 }

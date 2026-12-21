@@ -16,6 +16,7 @@ class RolesSeeder extends Seeder
             'ver inventario', 'registrar entradas',
             'gestionar categorias', 'ver categorias',
             'gestionar marcas', 'ver marcas',
+            'ver reparto', 'gestionar reparto',
             'realizar ventas', 'ver ventas', 'cancelar ventas',
             'gestionar caja', 'ver cortes', 'gestionar cortes',
             'ver reportes',

@@ -66,6 +66,8 @@ class ConfiguracionController extends Controller
         $data = $request->validate([
             'empresa'          => ['nullable', 'array'],
             'pos'              => ['nullable', 'array'],
+            'pos.meta_diaria'  => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:99999999'],
+            'pos.meta_semanal' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:99999999'],
             'impresion'        => ['nullable', 'array'],
             'ticket'           => ['nullable', 'array'],
             'notificaciones'   => ['nullable', 'array'],
@@ -404,6 +406,9 @@ class ConfiguracionController extends Controller
                 'permitir_efectivo'     => true,
                 'requiere_caja'         => true,
                 'fondo_minimo_apertura' => 1000,
+                // Metas de venta (MetaVentaService). null = sin meta.
+                'meta_diaria'           => null,
+                'meta_semanal'          => null,
             ],
             'impresion' => [
                 'tipo_impresora'   => 'browser',

@@ -144,11 +144,22 @@ class ReportesController extends Controller
             'diferencia'       => (float) $caja->diferencia,
         ])->values()->all();
 
+        $periodoInicio = $inicio->copy()->setTimezone(Fechas::tz())->format('Y-m-d');
+        $periodoFin    = $fin->copy()->setTimezone(Fechas::tz())->format('Y-m-d');
+        // Meta de venta del periodo: solo sin filtro de categoría/marca (la meta es del total vendido)
+        // y para la sucursal activa (la meta se configura por sucursal).
+        $sinFiltro = !$request->filled('categoria_id') && !$request->filled('marca_id');
+        $mismaSucursal = !$request->filled('sucursal_id') || (app()->bound('sucursal_id') && (int) app('sucursal_id') === $sucursalId);
+        $meta = $sinFiltro && $mismaSucursal
+            ? app(\App\Services\MetaVentaService::class)->periodo($periodoInicio, $periodoFin, (float) $totalIngresos)
+            : null;
+
         return response()->json([
             'periodo' => [
-                'inicio' => $inicio->copy()->setTimezone(Fechas::tz())->format('Y-m-d'),
-                'fin'    => $fin->copy()->setTimezone(Fechas::tz())->format('Y-m-d'),
+                'inicio' => $periodoInicio,
+                'fin'    => $periodoFin,
             ],
+            'meta'    => $meta,
             'ventas' => [
                 'total'           => $totalVentas,
                 'ingresos'        => (float) $totalIngresos,
@@ -362,6 +373,71 @@ class ReportesController extends Controller
             ->values();
 
         return response()->json($categorias);
+    }
+
+    /**
+     * Lo más vendido del periodo: producto con más piezas, producto que más dinero dejó,
+     * categoría y marca estrella (por dinero, usando la categoría/marca ACTUAL del producto),
+     * cada uno con su % del total vendido en partidas. Lo usan Reportes y el Dashboard.
+     */
+    public function estrellas(Request $request)
+    {
+        abort_unless($request->user()->canAny(['ver reportes', 'ver dashboard']), 403);
+        $request->validate([
+            'fecha_inicio' => 'nullable|date',
+            'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
+        ]);
+
+        $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
+        $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
+        $sucursalId = $this->sucursalId($request);
+
+        $items = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
+                $q->where('estado', '!=', 'cancelada')
+                  ->whereBetween('created_at', [$inicio, $fin])
+                  ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
+            })
+            ->selectRaw('producto_id, MAX(nombre_producto) as nombre, SUM(cantidad) as piezas, SUM(subtotal) as ingreso')
+            ->groupBy('producto_id')
+            ->get();
+
+        $totalPiezas  = (float) $items->sum('piezas');
+        $totalIngreso = (float) $items->sum('ingreso');
+        $pct = fn ($v, $t) => $t > 0 ? round($v * 100 / $t, 1) : 0;
+
+        $producto = function (?VentaItem $i, string $campo, float $total) use ($pct) {
+            return $i ? [
+                'id' => $i->producto_id, 'nombre' => $i->nombre,
+                'piezas' => (float) $i->piezas, 'ingreso' => round((float) $i->ingreso, 2),
+                'porcentaje' => $pct((float) $i->{$campo}, $total),
+            ] : null;
+        };
+
+        $productos = Producto::withTrashed()->whereIn('id', $items->pluck('producto_id')->filter())
+            ->with(['categoria:id,nombre', 'marca:id,nombre'])->get(['id', 'categoria_id', 'marca_id'])->keyBy('id');
+
+        $grupo = function (string $relacion) use ($items, $productos, $pct, $totalIngreso) {
+            $mejor = $items->groupBy(fn ($i) => $productos->get($i->producto_id)?->{$relacion}?->id)
+                ->filter(fn ($_, $k) => $k !== '' && $k !== null)
+                ->map(fn ($g, $k) => ['id' => (int) $k, 'nombre' => $productos->get($g->first()->producto_id)->{$relacion}->nombre,
+                    'piezas' => (float) $g->sum('piezas'), 'ingreso' => round((float) $g->sum('ingreso'), 2), 'productos' => $g->count()])
+                ->sortByDesc('ingreso')->first();
+
+            return $mejor ? $mejor + ['porcentaje' => $pct($mejor['ingreso'], $totalIngreso)] : null;
+        };
+
+        return response()->json([
+            'periodo'          => [
+                'inicio' => $inicio->copy()->setTimezone(Fechas::tz())->format('Y-m-d'),
+                'fin'    => $fin->copy()->setTimezone(Fechas::tz())->format('Y-m-d'),
+            ],
+            'total_piezas'     => $totalPiezas,
+            'total_ingreso'    => round($totalIngreso, 2),
+            'producto_piezas'  => $producto($items->sortByDesc('piezas')->first(), 'piezas', $totalPiezas),
+            'producto_ingreso' => $producto($items->sortByDesc('ingreso')->first(), 'ingreso', $totalIngreso),
+            'categoria'        => $grupo('categoria'),
+            'marca'            => $grupo('marca'),
+        ]);
     }
 
     public function stockBajo(Request $request)

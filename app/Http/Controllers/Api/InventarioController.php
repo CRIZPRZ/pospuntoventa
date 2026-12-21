@@ -58,16 +58,64 @@ class InventarioController extends Controller
                 Producto::withTrashed()->where('categoria_id', $request->integer('categoria_id'))->select('id')))
             ->when($request->filled('marca_id'), fn ($q) => $q->whereIn('producto_id',
                 Producto::withTrashed()->where('marca_id', $request->integer('marca_id'))->select('id')))
+            // q busca como en Eleventa: producto/código, usuario (cajero), categoría o marca
+            // (departamento) del producto, o la referencia del movimiento (folio).
             ->when($request->filled('q'), function ($q) use ($request) {
                 $term = $request->string('q');
-                $q->whereIn('producto_id', Producto::withTrashed()
-                    ->where(fn ($p) => $p->where('nombre', 'like', "%{$term}%")->orWhere('codigo_barras', 'like', "%{$term}%"))
-                    ->select('id'));
+                $like = "%{$term}%";
+                $q->where(function ($w) use ($like) {
+                    $w->whereIn('producto_id', Producto::withTrashed()
+                        ->where(fn ($p) => $p->where('nombre', 'like', $like)->orWhere('codigo_barras', 'like', $like)
+                            ->orWhereHas('categoria', fn ($c) => $c->where('nombre', 'like', $like))
+                            ->orWhereHas('marca', fn ($m) => $m->where('nombre', 'like', $like)))
+                        ->select('id'))
+                      ->orWhereHas('user', fn ($u) => $u->where('name', 'like', $like))
+                      ->orWhere('referencia', 'like', $like);
+                });
             })
             ->orderByDesc('created_at')
             ->orderByDesc('id');
 
         return response()->json($query->paginate($request->integer('per_page', 50)));
+    }
+
+    /**
+     * POST /api/inventario/ajuste {producto_id, existencia, motivo}
+     * Corrige la existencia a lo que se contó físicamente. Queda en el kardex como `ajuste`
+     * con su motivo. Requiere 'gestionar productos' (igual que editar el stock del producto).
+     */
+    public function ajustar(Request $request)
+    {
+        abort_unless($request->user()->can('gestionar productos'), 403, 'No tienes permiso para ajustar existencias.');
+        $data = $request->validate([
+            'producto_id' => ['required', 'integer'],
+            'existencia'  => ['required', 'integer', 'min:0', 'max:9999999'],
+            'motivo'      => ['required', 'string', 'max:255'],
+        ], ['motivo.required' => 'Escribe el motivo del ajuste (ej. conteo físico, merma, producto dañado).']);
+
+        $producto = \Illuminate\Support\Facades\DB::transaction(function () use ($data) {
+            $p = Producto::query()->lockForUpdate()->findOrFail($data['producto_id']);
+            abort_if($this->sucursalId() && $p->sucursal_id && (int) $p->sucursal_id !== $this->sucursalId(), 404);
+            if ((int) $p->stock === (int) $data['existencia']) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['existencia' => "La existencia ya es {$data['existencia']}."]);
+            }
+            InventarioService::con(
+                ['tipo' => 'ajuste', 'referencia' => 'Ajuste de inventario', 'nota' => $data['motivo']],
+                fn () => $p->update(['stock' => $data['existencia']])
+            );
+
+            return $p->fresh('mercadoLibre');
+        });
+
+        if ($producto->mercadoLibre->isNotEmpty()) {
+            try {
+                $this->meli->syncProductData($producto);
+            } catch (\Throwable $e) {
+                Log::warning('No se pudo sincronizar con Mercado Libre el ajuste de inventario', ['producto_id' => $producto->id, 'message' => $e->getMessage()]);
+            }
+        }
+
+        return response()->json(['data' => $producto->only(['id', 'nombre', 'stock'])]);
     }
 
     /**

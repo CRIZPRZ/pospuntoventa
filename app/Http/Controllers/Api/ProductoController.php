@@ -101,6 +101,18 @@ class ProductoController extends Controller
             $query->where('activo', filter_var($request->activo, FILTER_VALIDATE_BOOLEAN));
         }
 
+        // Orden: precio (mayor/menor) o nombre; por default los más recientes. `id` siempre desempata
+        // para que la paginación no repita ni salte productos con el mismo valor.
+        $orden = match ($request->input('orden')) {
+            'precio_desc' => ['precio', 'desc'],
+            'precio_asc'  => ['precio', 'asc'],
+            'nombre'      => ['nombre', 'asc'],
+            default       => null,
+        };
+        if ($orden) {
+            $query->reorder()->orderBy($orden[0], $orden[1])->orderByDesc('id');
+        }
+
         return response()->json($query->paginate($request->integer('per_page', 50)));
     }
 

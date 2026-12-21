@@ -1,0 +1,180 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Empresa;
+use App\Models\Sucursal;
+use App\Models\User;
+use App\Models\Venta;
+use App\Support\Fechas;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Laravel\Sanctum\Sanctum;
+use Spatie\Permission\Models\Permission;
+use Spatie\Permission\PermissionRegistrar;
+use Tests\TestCase;
+
+/** Reparto de lo vendido entre deudas, gastos fijos y ahorro, y metas de venta. */
+class RepartoDineroTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Empresa $empresa;
+    private User $user;
+    private Sucursal $sucursal;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+        $this->empresa = Empresa::query()->create([
+            'nombre' => 'Tienda reparto', 'slug' => 'tienda-reparto', 'email' => 'reparto@example.test',
+            'plan_estado' => 'trial', 'plan_vigente_hasta' => now()->addDays(10),
+        ]);
+        app()->instance('tenant_id', $this->empresa->id);
+        $this->sucursal = Sucursal::query()->create(['empresa_id' => $this->empresa->id, 'nombre' => 'Centro', 'activo' => true]);
+        $this->user = User::query()->create(['name' => 'Ana', 'email' => 'ana-rep@example.test', 'password' => 'secret123', 'empresa_id' => $this->empresa->id, 'sucursal_id' => $this->sucursal->id]);
+        foreach (['ver reparto', 'gestionar reparto', 'gestionar configuracion'] as $p) {
+            Permission::findOrCreate($p, 'web');
+        }
+        $this->user->givePermissionTo(['ver reparto', 'gestionar reparto', 'gestionar configuracion']);
+        Sanctum::actingAs($this->user);
+    }
+
+    private function venta(float $total, string $estado = 'completada'): void
+    {
+        Venta::query()->create([
+            'empresa_id' => $this->empresa->id, 'sucursal_id' => $this->sucursal->id, 'user_id' => $this->user->id,
+            'subtotal' => $total, 'total' => $total, 'tipo_pago' => 'efectivo', 'estado' => $estado,
+        ]);
+    }
+
+    private function apartado(array $data): int
+    {
+        return $this->postJson('/api/reparto/apartados', $data + ['prioridad' => 1])->assertCreated()->json('data.id');
+    }
+
+    public function test_sugiere_por_prioridad_fijos_porcentajes_y_libre(): void
+    {
+        $this->venta(6000);
+        $this->venta(4000);
+        $this->venta(999, 'cancelada');
+        $this->apartado(['nombre' => 'Renta', 'tipo' => 'gasto', 'regla' => 'fijo', 'valor' => 1700, 'prioridad' => 1]);
+        $this->apartado(['nombre' => 'Préstamo', 'tipo' => 'deuda', 'regla' => 'porcentaje', 'valor' => 30, 'meta' => 20000, 'prioridad' => 2]);
+        $this->apartado(['nombre' => 'Inversión', 'tipo' => 'ahorro', 'regla' => 'porcentaje', 'valor' => 10, 'prioridad' => 3]);
+
+        $hoy = Fechas::hoy();
+        $r = $this->getJson("/api/reparto/sugerencia?desde={$hoy}&hasta={$hoy}")->assertOk();
+        $r->assertJsonPath('data.vendido.total', 10000)
+            ->assertJsonPath('data.items.0.monto', 1700)
+            ->assertJsonPath('data.items.1.monto', 3000)
+            ->assertJsonPath('data.items.2.monto', 1000)
+            ->assertJsonPath('data.libre', 4300);
+    }
+
+    public function test_si_no_alcanza_se_cubre_lo_mas_urgente_y_la_deuda_no_pide_mas_de_lo_que_falta(): void
+    {
+        $this->venta(2000);
+        $this->apartado(['nombre' => 'Renta', 'tipo' => 'gasto', 'regla' => 'fijo', 'valor' => 1700, 'prioridad' => 1]);
+        $this->apartado(['nombre' => 'Sueldos', 'tipo' => 'gasto', 'regla' => 'fijo', 'valor' => 1000, 'prioridad' => 2]);
+        $this->apartado(['nombre' => 'Tarjeta', 'tipo' => 'deuda', 'regla' => 'fijo', 'valor' => 500, 'meta' => 100, 'prioridad' => 3]);
+
+        $hoy = Fechas::hoy();
+        $items = $this->getJson("/api/reparto/sugerencia?desde={$hoy}&hasta={$hoy}")->json('data.items');
+        $this->assertSame([1700, 300, 0], array_map(fn ($i) => (int) $i['monto'], $items));
+        $this->assertTrue($items[1]['corto']);
+        $this->assertEquals(100, $items[2]['pide']); // la deuda solo pide lo que le falta
+    }
+
+    public function test_confirmar_reparto_acumula_en_la_deuda_y_no_deja_repetir_fechas(): void
+    {
+        $this->venta(10000);
+        $deuda = $this->apartado(['nombre' => 'Préstamo', 'tipo' => 'deuda', 'regla' => 'porcentaje', 'valor' => 30, 'meta' => 20000]);
+        $hoy = Fechas::hoy();
+
+        $this->postJson('/api/reparto/repartos', ['desde' => $hoy, 'hasta' => $hoy, 'items' => [['apartado_id' => $deuda, 'monto' => 3000]]])->assertCreated();
+        $this->getJson('/api/reparto/apartados')->assertJsonPath('data.0.acumulado', 3000)->assertJsonPath('data.0.falta', 17000);
+
+        $this->postJson('/api/reparto/repartos', ['desde' => $hoy, 'hasta' => $hoy, 'items' => [['apartado_id' => $deuda, 'monto' => 100]]])
+            ->assertStatus(422)->assertJsonValidationErrors('desde');
+    }
+
+    public function test_no_se_reparte_mas_de_lo_vendido_ni_mas_de_lo_que_falta_de_una_deuda(): void
+    {
+        $this->venta(1000);
+        $deuda = $this->apartado(['nombre' => 'Préstamo', 'tipo' => 'deuda', 'regla' => 'fijo', 'valor' => 500, 'meta' => 300]);
+        $ahorro = $this->apartado(['nombre' => 'Ahorro', 'tipo' => 'ahorro', 'regla' => 'fijo', 'valor' => 500]);
+        $hoy = Fechas::hoy();
+
+        $this->postJson('/api/reparto/repartos', ['desde' => $hoy, 'hasta' => $hoy, 'items' => [['apartado_id' => $ahorro, 'monto' => 1500]]])
+            ->assertStatus(422)->assertJsonValidationErrors('items');
+        $this->postJson('/api/reparto/repartos', ['desde' => $hoy, 'hasta' => $hoy, 'items' => [['apartado_id' => $deuda, 'monto' => 400]]])
+            ->assertStatus(422)->assertJsonValidationErrors('items');
+    }
+
+    public function test_borrar_reparto_regresa_lo_acumulado_y_apartado_con_historial_solo_se_desactiva(): void
+    {
+        $this->venta(1000);
+        $ahorro = $this->apartado(['nombre' => 'Ahorro', 'tipo' => 'ahorro', 'regla' => 'fijo', 'valor' => 500]);
+        $hoy = Fechas::hoy();
+        $id = $this->postJson('/api/reparto/repartos', ['desde' => $hoy, 'hasta' => $hoy, 'items' => [['apartado_id' => $ahorro, 'monto' => 500]]])->json('data.id');
+
+        $this->deleteJson("/api/reparto/apartados/{$ahorro}")->assertOk();
+        $this->assertDatabaseHas('apartados_dinero', ['id' => $ahorro, 'activo' => false]);
+
+        $this->deleteJson("/api/reparto/repartos/{$id}")->assertOk();
+        $this->getJson('/api/reparto/apartados')->assertJsonPath('data.0.acumulado', 0);
+    }
+
+    public function test_deuda_exige_monto_total_y_porcentaje_maximo_100(): void
+    {
+        $this->postJson('/api/reparto/apartados', ['nombre' => 'X', 'tipo' => 'deuda', 'regla' => 'fijo', 'valor' => 10, 'prioridad' => 1])
+            ->assertStatus(422)->assertJsonValidationErrors('meta');
+        $this->postJson('/api/reparto/apartados', ['nombre' => 'X', 'tipo' => 'ahorro', 'regla' => 'porcentaje', 'valor' => 120, 'prioridad' => 1])
+            ->assertStatus(422)->assertJsonValidationErrors('valor');
+    }
+
+    public function test_sin_permiso_no_ve_reparto(): void
+    {
+        $otro = User::query()->create(['name' => 'Cajero', 'email' => 'caj-rep@example.test', 'password' => 'secret123', 'empresa_id' => $this->empresa->id, 'sucursal_id' => $this->sucursal->id]);
+        Sanctum::actingAs($otro);
+        $this->getJson('/api/reparto/apartados')->assertForbidden();
+    }
+
+    public function test_avance_de_meta_diaria_y_semanal(): void
+    {
+        $this->putJson('/api/configuracion', ['pos' => ['meta_diaria' => 5000, 'meta_semanal' => 30000]])->assertOk();
+        $this->venta(3200);
+
+        $r = $this->getJson('/api/metas/avance')->assertOk();
+        $r->assertJsonPath('data.diaria.vendido', 3200)
+            ->assertJsonPath('data.diaria.falta', 1800)
+            ->assertJsonPath('data.diaria.porcentaje', 64)
+            ->assertJsonPath('data.diaria.cumplida', false)
+            ->assertJsonPath('data.semanal.meta', 30000);
+
+        // El cajero también la ve (sin permisos especiales).
+        $cajero = User::query()->create(['name' => 'Cajero', 'email' => 'caj-meta@example.test', 'password' => 'secret123', 'empresa_id' => $this->empresa->id, 'sucursal_id' => $this->sucursal->id]);
+        Sanctum::actingAs($cajero);
+        $this->getJson('/api/metas/avance')->assertOk()->assertJsonPath('data.diaria.meta', 5000);
+    }
+
+    public function test_reporte_general_compara_contra_la_meta_del_periodo(): void
+    {
+        Permission::findOrCreate('ver reportes', 'web');
+        $this->user->givePermissionTo('ver reportes');
+        $this->putJson('/api/configuracion', ['pos' => ['meta_diaria' => 1000]])->assertOk();
+        $this->venta(1500);
+        $hoy = Fechas::hoy();
+        $desde = \Carbon\Carbon::parse($hoy)->subDays(2)->toDateString();
+
+        $this->getJson("/api/reportes/general?fecha_inicio={$desde}&fecha_fin={$hoy}")->assertOk()
+            ->assertJsonPath('meta.meta', 3000)   // 3 días × 1000
+            ->assertJsonPath('meta.vendido', 1500)
+            ->assertJsonPath('meta.falta', 1500);
+    }
+
+    public function test_sin_meta_configurada_avance_es_null(): void
+    {
+        $this->getJson('/api/metas/avance')->assertOk()->assertJsonPath('data.diaria', null)->assertJsonPath('data.semanal', null);
+    }
+}
