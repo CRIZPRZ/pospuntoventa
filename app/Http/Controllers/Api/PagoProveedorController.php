@@ -43,11 +43,18 @@ class PagoProveedorController extends Controller
             'metodo_pago'  => 'required|in:efectivo,tarjeta,transferencia',
             'referencia'   => 'nullable|string|max:255',
             'notas'        => 'nullable|string',
+            'fecha'        => 'nullable|date',
         ]);
 
+        $fecha = $this->fechaPago($data['fecha'] ?? null);
+        unset($data['fecha']);
         $data['user_id'] = Auth::id();
 
-        $pago = PagoProveedor::create($data);
+        $pago = new PagoProveedor($data);
+        if ($fecha) {
+            $pago->created_at = $fecha;
+        }
+        $pago->save();
         $pago->load('proveedor:id,nombre', 'usuario:id,name');
 
         return response()->json(['data' => $pago], 201);
@@ -62,12 +69,40 @@ class PagoProveedorController extends Controller
             'metodo_pago'  => 'required|in:efectivo,tarjeta,transferencia',
             'referencia'   => 'nullable|string|max:255',
             'notas'        => 'nullable|string',
+            'fecha'        => 'nullable|date',
         ]);
 
-        $pagoProveedor->update($data);
+        $fecha = $this->fechaPago($data['fecha'] ?? null);
+        unset($data['fecha']);
+        $pagoProveedor->fill($data);
+        if ($fecha) {
+            $pagoProveedor->created_at = $fecha;
+        }
+        $pagoProveedor->save();
         $pagoProveedor->load('proveedor:id,nombre', 'usuario:id,name');
 
         return response()->json(['data' => $pagoProveedor]);
+    }
+
+    /**
+     * Fecha y hora real del pago, capturada en la hora del negocio. Se guarda en
+     * `created_at` porque listado, filtro por día y corte ya cuentan por esa columna.
+     */
+    private function fechaPago(?string $fecha): ?\Carbon\CarbonInterface
+    {
+        if (! $fecha) {
+            return null;
+        }
+
+        $momento = \Illuminate\Support\Carbon::parse($fecha, Fechas::tz())->utc();
+        if ($momento->gt(now()->addMinutes(5))) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['fecha' => 'La fecha no puede ser futura.']);
+        }
+        if ($momento->lt(now()->subYear())) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['fecha' => 'La fecha no puede ser de hace más de un año.']);
+        }
+
+        return $momento;
     }
 
     public function destroy(PagoProveedor $pagoProveedor)
