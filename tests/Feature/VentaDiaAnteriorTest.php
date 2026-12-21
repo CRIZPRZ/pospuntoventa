@@ -119,6 +119,11 @@ class VentaDiaAnteriorTest extends TestCase
         $cajero = User::query()->create(['name' => 'Cajero', 'email' => 'cajero@example.test', 'password' => 'secret123', 'empresa_id' => $this->admin->empresa_id]);
         $this->assertSame(403, $this->vender(['fecha_venta' => '2026-12-18'], 1, $cajero)->getStatusCode());
         $this->assertSame(0, Venta::query()->count());
+
+        // Con el permiso (no admin) sí puede.
+        \Spatie\Permission\Models\Permission::firstOrCreate(['name' => 'ventas dia anterior', 'guard_name' => 'web']);
+        $cajero->givePermissionTo('ventas dia anterior');
+        $this->assertSame(201, $this->vender(['fecha_venta' => '2026-12-18'], 1, $cajero->fresh())->getStatusCode());
     }
 
     public function test_venta_de_hoy_sigue_pidiendo_caja(): void

@@ -101,8 +101,8 @@ class VentaController extends Controller
         $fechaVenta = $data['fecha_venta'] ?? null;
         $descontarStock = true;
         if ($fechaVenta) {
-            if (! $request->user()->hasRole('admin')) {
-                return response()->json(['message' => 'Solo el administrador puede registrar ventas de días anteriores.'], 403);
+            if (! $request->user()->can('ventas dia anterior')) {
+                return response()->json(['message' => 'No tienes permiso para registrar ventas de días anteriores.'], 403);
             }
             if ($fechaVenta >= Fechas::hoy()) {
                 return response()->json(['message' => 'Elige un día anterior a hoy.'], 422);
