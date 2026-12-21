@@ -83,6 +83,18 @@ class VentaDiaAnteriorTest extends TestCase
         $this->assertEquals(0, $this->corte('2026-12-20')['ventas_totales']);
     }
 
+    public function test_reporte_por_dia_usa_el_dia_de_la_venta_no_el_de_captura(): void
+    {
+        $this->assertSame(201, $this->vender(['fecha_venta' => '2026-12-18'])->getStatusCode());
+
+        $r = app(\App\Http\Controllers\Api\ReportesController::class)->ventasPorDia(
+            Request::create('/x', 'GET', ['fecha_inicio' => '2026-12-15', 'fecha_fin' => '2026-12-20'])
+        )->getData(true);
+
+        $this->assertSame(['2026-12-18'], array_column($r, 'fecha'));
+        $this->assertEquals(180, $r[0]['monto']); // 2 piezas × $90
+    }
+
     public function test_no_toca_la_caja_abierta_de_hoy(): void
     {
         $caja = Caja::query()->create(['empresa_id' => $this->admin->empresa_id, 'user_id' => $this->admin->id, 'fondo_inicial' => 0, 'abierta_at' => now(), 'estado' => 'abierta']);

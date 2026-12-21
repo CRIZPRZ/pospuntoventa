@@ -17,6 +17,9 @@ use Carbon\Carbon;
 
 class ReportesController extends Controller
 {
+    /** Fecha de la venta de cada partida (no `venta_items.created_at`, que es la de captura). */
+    private const FECHA_VENTA = '(SELECT vfv.created_at FROM ventas vfv WHERE vfv.id = venta_items.venta_id)';
+
     private function sucursalId(Request $request): ?int
     {
         if ($request->filled('sucursal_id')) {
@@ -210,16 +213,17 @@ class ReportesController extends Controller
         $sucursalId = $this->sucursalId($request);
         $catIds     = $this->productoIdsCategoria($request);
 
-        // Por partidas: permite filtrar por categoría y sumar unidades. La partida
-        // se crea en la misma transacción que la venta, así que su created_at es
-        // el día de la venta. whereHas('venta') conserva el scope del tenant.
+        // Por partidas: permite filtrar por categoría y sumar unidades. El día es el
+        // de la VENTA (`ventas.created_at`), no el de la partida: en ventas de días
+        // anteriores capturadas después la partida tiene la fecha de captura.
+        // whereHas('venta') conserva el scope del tenant.
         $ventas = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
                 $q->where('estado', '!=', 'cancelada')
                   ->whereBetween('created_at', [$inicio, $fin])
                   ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
             })
             ->when($catIds !== null, fn ($q) => $q->whereIn('producto_id', $catIds))
-            ->selectRaw(Fechas::sqlDia('created_at').' as fecha, COUNT(DISTINCT venta_id) as total, SUM(subtotal) as monto, SUM(cantidad) as unidades')
+            ->selectRaw(Fechas::sqlDia(self::FECHA_VENTA).' as fecha, COUNT(DISTINCT venta_id) as total, SUM(subtotal) as monto, SUM(cantidad) as unidades')
             ->groupBy('fecha')
             ->orderBy('fecha')
             ->get();
@@ -302,7 +306,7 @@ class ReportesController extends Controller
                   ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
             })
             ->whereIn('producto_id', $catIds)
-            ->selectRaw('producto_id, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso, AVG(precio_unitario) as precio_promedio, MAX(created_at) as ultima_venta')
+            ->selectRaw('producto_id, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso, AVG(precio_unitario) as precio_promedio, MAX('.self::FECHA_VENTA.') as ultima_venta')
             ->groupBy('producto_id')
             ->get()
             ->keyBy('producto_id');
