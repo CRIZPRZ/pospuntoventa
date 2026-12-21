@@ -11,7 +11,7 @@ class ApartadoDinero extends Model
 {
     protected $table = 'apartados_dinero';
 
-    protected $fillable = ['empresa_id', 'nombre', 'descripcion', 'tipo', 'regla', 'valor', 'meta', 'prioridad', 'activo'];
+    protected $fillable = ['empresa_id', 'nombre', 'descripcion', 'tipo', 'regla', 'valor', 'frecuencia', 'meta', 'prioridad', 'activo'];
 
     protected $casts = ['valor' => 'float', 'meta' => 'float', 'prioridad' => 'integer', 'activo' => 'boolean'];
 
@@ -28,6 +28,9 @@ class ApartadoDinero extends Model
             }
         });
     }
+
+    /** Cada cuánto se paga un monto fijo. `reparto` = el monto completo en cada reparto. */
+    public const FRECUENCIAS = ['reparto', 'semanal', 'mensual', 'bimestral'];
 
     public function items(): HasMany
     {

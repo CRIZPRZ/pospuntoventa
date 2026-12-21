@@ -268,7 +268,7 @@ class ReportesController extends Controller
             return response()->json($this->productosDeCategoria($catIds, $inicio, $fin, $sucursalId));
         }
 
-        $top = VentaItem::selectRaw('nombre_producto, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso, AVG(precio_unitario) as precio_promedio')
+        $top = VentaItem::selectRaw('nombre_producto, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso, AVG(precio_unitario) as precio_promedio, MAX(CASE WHEN producto_id IS NULL THEN 1 ELSE 0 END) as libre')
             ->whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
                 $q->where('estado', '!=', 'cancelada')
                   ->whereBetween('created_at', [$inicio, $fin])
@@ -283,6 +283,7 @@ class ReportesController extends Controller
                 'vendidos'       => (int) $item->total_vendido,
                 'ingreso'        => (float) $item->total_ingreso,
                 'precio_promedio' => (float) round($item->precio_promedio, 2),
+                'libre'          => (bool) $item->libre, // venta libre (sin producto del catálogo)
             ]);
 
         return response()->json($top);
@@ -433,8 +434,9 @@ class ReportesController extends Controller
             ],
             'total_piezas'     => $totalPiezas,
             'total_ingreso'    => round($totalIngreso, 2),
-            'producto_piezas'  => $producto($items->sortByDesc('piezas')->first(), 'piezas', $totalPiezas),
-            'producto_ingreso' => $producto($items->sortByDesc('ingreso')->first(), 'ingreso', $totalIngreso),
+            // El producto estrella es del catálogo: las ventas libres (sin producto) se agrupan juntas y no cuentan.
+            'producto_piezas'  => $producto($items->whereNotNull('producto_id')->sortByDesc('piezas')->first(), 'piezas', $totalPiezas),
+            'producto_ingreso' => $producto($items->whereNotNull('producto_id')->sortByDesc('ingreso')->first(), 'ingreso', $totalIngreso),
             'categoria'        => $grupo('categoria'),
             'marca'            => $grupo('marca'),
         ]);

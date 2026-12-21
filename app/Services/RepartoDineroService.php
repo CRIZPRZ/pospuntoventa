@@ -7,6 +7,7 @@ use App\Models\RepartoDinero;
 use App\Models\RepartoDineroItem;
 use App\Models\Venta;
 use App\Support\Fechas;
+use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -16,6 +17,11 @@ use Illuminate\Validation\ValidationException;
  * cada apartado pide su porcentaje de lo vendido o su monto fijo; si ya no
  * alcanza, recibe lo que queda y los de menor prioridad se quedan cortos.
  * Una deuda nunca pide más de lo que le falta. Lo que sobra queda "libre".
+ *
+ * Un monto fijo con frecuencia (semanal/mensual/bimestral) se junta poco a poco:
+ * al terminar el periodo repartido debería llevar la parte proporcional de los
+ * días transcurridos del ciclo; pide lo que falta para eso (se pone al corriente
+ * si se saltaron repartos) y nunca más de lo que le falta al ciclo.
  */
 class RepartoDineroService
 {
@@ -26,10 +32,58 @@ class RepartoDineroService
             ->whereBetween('created_at', [Fechas::inicioDia($desde), Fechas::finDia($hasta)])
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId));
 
+        // Por método desde `pagos` (fuente canónica, igual que Cortes; soporta pagos mixtos).
+        $porMetodo = DB::table('pagos')->whereIn('venta_id', (clone $q)->select('id'))
+            ->selectRaw('metodo, SUM(monto) as total')->groupBy('metodo')->pluck('total', 'metodo');
+
         return [
-            'total'   => round((float) (clone $q)->sum('total'), 2),
-            'ventas'  => (clone $q)->count(),
-            'credito' => round((float) (clone $q)->where('tipo_pago', 'credito')->sum('total'), 2),
+            'total'    => round((float) (clone $q)->sum('total'), 2),
+            'ventas'   => (clone $q)->count(),
+            'efectivo' => round((float) ($porMetodo['efectivo'] ?? 0), 2),
+            'tarjeta'  => round((float) ($porMetodo['tarjeta'] ?? 0), 2),
+            'credito'  => round((float) ($porMetodo['credito'] ?? 0), 2),
+        ];
+    }
+
+    /** Inicio y fin del ciclo (semana lun–dom, mes, o bimestre ene–feb, mar–abr…) que contiene $fecha. */
+    public static function ciclo(string $frecuencia, string $fecha): ?array
+    {
+        $d = Carbon::parse($fecha);
+
+        return match ($frecuencia) {
+            'semanal'   => [$d->copy()->startOfWeek(Carbon::MONDAY), $d->copy()->endOfWeek(Carbon::SUNDAY)->startOfDay()],
+            'mensual'   => [$d->copy()->startOfMonth(), $d->copy()->endOfMonth()->startOfDay()],
+            'bimestral' => (function () use ($d) {
+                $ini = $d->copy()->startOfMonth()->month($d->month % 2 === 0 ? $d->month - 1 : $d->month);
+                return [$ini, $ini->copy()->addMonth()->endOfMonth()->startOfDay()];
+            })(),
+            default     => null,
+        };
+    }
+
+    /** Lo repartido a cada apartado en repartos cuyo `hasta` cae dentro del ciclo. */
+    private function juntadoEnCiclo(int $apartadoId, Carbon $ini, Carbon $fin, ?int $excluirRepartoId = null): float
+    {
+        return round((float) RepartoDineroItem::query()->where('apartado_id', $apartadoId)
+            ->whereIn('reparto_id', RepartoDinero::query()->select('id')
+                ->whereBetween('hasta', [$ini->toDateString(), $fin->toDateString()])
+                ->when($excluirRepartoId, fn ($q) => $q->where('id', '!=', $excluirRepartoId)))
+            ->sum('monto'), 2);
+    }
+
+    /** Estado del ciclo de un apartado fijo con frecuencia, a la fecha dada. */
+    private function estadoCiclo(array $a, string $fecha): ?array
+    {
+        if ($a['regla'] !== 'fijo' || !($c = self::ciclo($a['frecuencia'] ?? 'reparto', $fecha))) {
+            return null;
+        }
+        [$ini, $fin] = $c;
+        $juntado = $this->juntadoEnCiclo($a['id'], $ini, $fin);
+
+        return [
+            'desde' => $ini->toDateString(), 'hasta' => $fin->toDateString(),
+            'juntado' => $juntado, 'falta' => max(0, round($a['valor'] - $juntado, 2)),
+            'dias' => (int) $ini->diffInDays($fin) + 1,
         ];
     }
 
@@ -51,7 +105,10 @@ class RepartoDineroService
                 // Al ritmo promedio de los repartos hechos, cuántos faltan para liquidar.
                 $promedio = $veces ? $total / $veces : 0;
 
-                return $a->toArray() + [
+                $fila = $a->toArray();
+
+                return $fila + [
+                    'ciclo'           => $this->estadoCiclo($fila, Fechas::hoy()),
                     'acumulado'       => $total,
                     'falta'           => $falta,
                     'liquidada'       => $falta === 0.0,
@@ -69,12 +126,19 @@ class RepartoDineroService
 
         foreach ($this->apartados(true) as $a) {
             $pide = $a['regla'] === 'porcentaje' ? round($vendido['total'] * $a['valor'] / 100, 2) : $a['valor'];
+            $ciclo = $this->estadoCiclo($a, $hasta);
+            if ($ciclo) {
+                // Lo que debería llevar juntado al terminar este periodo, al ritmo del ciclo.
+                $transcurridos = (int) Carbon::parse($ciclo['desde'])->diffInDays(Carbon::parse($hasta)) + 1;
+                $esperado = round($a['valor'] * min(1, $transcurridos / $ciclo['dias']), 2);
+                $pide = round(max(0, min($ciclo['falta'], $esperado - $ciclo['juntado'])), 2);
+            }
             if ($a['falta'] !== null) {
                 $pide = min($pide, $a['falta']);
             }
             $monto = round(max(0, min($pide, $queda)), 2);
             $queda = round($queda - $monto, 2);
-            $items[] = ['apartado_id' => $a['id'], 'nombre' => $a['nombre'], 'tipo' => $a['tipo'], 'pide' => $pide, 'monto' => $monto, 'corto' => $monto < $pide];
+            $items[] = ['apartado_id' => $a['id'], 'nombre' => $a['nombre'], 'tipo' => $a['tipo'], 'pide' => $pide, 'monto' => $monto, 'corto' => $monto < $pide, 'ciclo' => $ciclo];
         }
 
         return [

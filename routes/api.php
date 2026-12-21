@@ -49,6 +49,8 @@ Route::prefix('auth')->group(function () {
     Route::middleware('auth:sanctum')->group(function () {
         Route::post('logout', [AuthController::class, 'logout']);
         Route::get('me', [AuthController::class, 'me']);
+        // Mi perfil: nombre, correo y contraseña del propio usuario
+        Route::put('perfil', [AuthController::class, 'actualizarPerfil'])->middleware('throttle:10,1');
     });
 });
 

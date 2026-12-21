@@ -60,7 +60,7 @@ class LoyaltyService
 
         if ($config['modo'] === 'producto') {
             return (int) $items->sum(function ($item) use ($config) {
-                $puntosProducto = $item['producto']->puntos_por_unidad;
+                $puntosProducto = $item['producto']?->puntos_por_unidad;
                 if ($puntosProducto !== null) {
                     return $puntosProducto * $item['cantidad'];
                 }

@@ -107,7 +107,8 @@ class CortesController extends Controller
 
         $ventasPorProveedorQuery = DB::table('venta_items')
             ->join('ventas as v2', 'v2.id', '=', 'venta_items.venta_id')
-            ->join('productos', 'productos.id', '=', 'venta_items.producto_id')
+            // leftJoin: los renglones de venta libre no tienen producto y caen en "SIN PROVEEDOR".
+            ->leftJoin('productos', 'productos.id', '=', 'venta_items.producto_id')
             ->leftJoin('proveedores', 'proveedores.id', '=', 'productos.proveedor_id')
             ->whereBetween('v2.created_at', $rango)
             ->where('v2.estado', '!=', 'cancelada');

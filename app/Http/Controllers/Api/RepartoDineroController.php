@@ -33,6 +33,7 @@ class RepartoDineroController extends Controller
             'tipo'        => ['required', Rule::in(['deuda', 'gasto', 'ahorro'])],
             'regla'       => ['required', Rule::in(['porcentaje', 'fijo'])],
             'valor'       => ['required', 'numeric', 'gt:0', $request->input('regla') === 'porcentaje' ? 'max:100' : 'max:9999999'],
+            'frecuencia'  => ['nullable', Rule::in(ApartadoDinero::FRECUENCIAS)],
             'meta'        => [Rule::requiredIf($request->input('tipo') === 'deuda'), 'nullable', 'numeric', 'gt:0', 'max:99999999'],
             'prioridad'   => ['required', 'integer', 'min:1', 'max:99'],
             'activo'      => ['sometimes', 'boolean'],
@@ -43,6 +44,8 @@ class RepartoDineroController extends Controller
         if ($data['tipo'] !== 'deuda') {
             $data['meta'] = null;
         }
+        // La frecuencia solo tiene sentido con monto fijo (un % ya es proporcional a lo vendido).
+        $data['frecuencia'] = $data['regla'] === 'fijo' ? ($data['frecuencia'] ?? 'reparto') : 'reparto';
 
         $apartado ? $apartado->update($data) : $apartado = ApartadoDinero::create($data);
 

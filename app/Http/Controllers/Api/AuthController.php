@@ -5,6 +5,10 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Rules\Password;
+use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
@@ -38,6 +42,46 @@ class AuthController extends Controller
     {
         $user = $request->user()->load('roles', 'permissions', 'empresa', 'sucursalDefault');
         return response()->json(['user' => $this->formatUser($user)]);
+    }
+
+    /**
+     * PUT /api/auth/perfil — el propio usuario cambia su nombre, correo y/o contraseña.
+     * Cambiar correo o contraseña exige la contraseña actual. Al cambiar la contraseña
+     * se cierran sus otras sesiones (los demás tokens), la actual sigue abierta.
+     */
+    public function actualizarPerfil(Request $request)
+    {
+        $user = $request->user();
+        $data = $request->validate([
+            'name'                  => ['required', 'string', 'max:255'],
+            'email'                 => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
+            'password_actual'       => ['nullable', 'string'],
+            'password'              => ['nullable', 'confirmed', Password::min(8)],
+        ], [
+            'email.unique'       => 'Ese correo ya lo usa otra cuenta.',
+            'password.confirmed' => 'La confirmación no coincide con la contraseña nueva.',
+            'password.min'       => 'La contraseña nueva debe tener al menos 8 caracteres.',
+        ]);
+
+        $cambiaCorreo = strcasecmp($data['email'], $user->email) !== 0;
+        $cambiaPassword = !empty($data['password']);
+        if (($cambiaCorreo || $cambiaPassword) && !Hash::check((string) ($data['password_actual'] ?? ''), $user->password)) {
+            throw ValidationException::withMessages(['password_actual' => 'Tu contraseña actual no es correcta.']);
+        }
+
+        $user->name = $data['name'];
+        $user->email = $data['email'];
+        if ($cambiaPassword) {
+            $user->password = Hash::make($data['password']);
+        }
+        $user->save();
+
+        if ($cambiaPassword) {
+            $actual = $user->currentAccessToken()?->id;
+            $user->tokens()->when($actual, fn ($q) => $q->where('id', '!=', $actual))->delete();
+        }
+
+        return response()->json(['user' => $this->formatUser($user->fresh()->load('roles', 'permissions', 'empresa', 'sucursalDefault'))]);
     }
 
     private function formatUser($user): array

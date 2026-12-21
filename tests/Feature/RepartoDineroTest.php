@@ -40,12 +40,63 @@ class RepartoDineroTest extends TestCase
         Sanctum::actingAs($this->user);
     }
 
-    private function venta(float $total, string $estado = 'completada'): void
+    private function venta(float $total, string $estado = 'completada', string $metodo = 'efectivo'): void
     {
-        Venta::query()->create([
+        $v = Venta::query()->create([
             'empresa_id' => $this->empresa->id, 'sucursal_id' => $this->sucursal->id, 'user_id' => $this->user->id,
-            'subtotal' => $total, 'total' => $total, 'tipo_pago' => 'efectivo', 'estado' => $estado,
+            'subtotal' => $total, 'total' => $total, 'tipo_pago' => $metodo, 'estado' => $estado,
         ]);
+        $v->pagos()->create(['metodo' => $metodo, 'monto' => $total]);
+    }
+
+    public function test_gasto_mensual_se_junta_poco_a_poco_y_se_pone_al_corriente(): void
+    {
+        // Venta grande en noviembre para que alcance lo vendido de cada reparto.
+        $v = Venta::query()->create(['empresa_id' => $this->empresa->id, 'sucursal_id' => $this->sucursal->id, 'user_id' => $this->user->id,
+            'subtotal' => 9000, 'total' => 9000, 'tipo_pago' => 'efectivo', 'estado' => 'completada']);
+        $v->created_at = Fechas::inicioDia('2026-11-05')->addHours(12);
+        $v->save();
+        $id = $this->apartado(['nombre' => 'Renta', 'tipo' => 'gasto', 'regla' => 'fijo', 'valor' => 3000, 'frecuencia' => 'mensual']);
+        $pide = fn ($d, $h) => $this->getJson("/api/reparto/sugerencia?desde={$d}&hasta={$h}")->assertOk()->json('data.items.0.pide');
+
+        $this->assertEquals(700, $pide('2026-11-01', '2026-11-07')); // 3000 × 7/30
+        $this->postJson('/api/reparto/repartos', ['desde' => '2026-11-01', 'hasta' => '2026-11-07', 'items' => [['apartado_id' => $id, 'monto' => 700]]])->assertCreated();
+        $this->assertEquals(700, $pide('2026-11-08', '2026-11-14'));   // 1400 esperado − 700 juntado
+        $this->assertEquals(2100, $pide('2026-11-22', '2026-11-28'));  // se saltaron semanas: 2800 − 700
+        $this->assertEquals(2300, $pide('2026-11-01', '2026-11-30'));  // nunca más de lo que falta al mes
+        $this->assertEquals(1935.48, $pide('2026-12-01', '2026-12-20'));  // mes nuevo, ciclo nuevo: 3000 × 20/31
+    }
+
+    public function test_ciclos_y_frecuencia_solo_con_monto_fijo(): void
+    {
+        [$ini, $fin] = \App\Services\RepartoDineroService::ciclo('bimestral', '2026-12-10');
+        $this->assertSame(['2026-11-01', '2026-12-31'], [$ini->toDateString(), $fin->toDateString()]);
+        [$ini, $fin] = \App\Services\RepartoDineroService::ciclo('bimestral', '2026-01-15');
+        $this->assertSame(['2026-01-01', '2026-02-28'], [$ini->toDateString(), $fin->toDateString()]);
+        [$ini, $fin] = \App\Services\RepartoDineroService::ciclo('semanal', '2026-12-17');
+        $this->assertSame(['2026-12-14', '2026-12-20'], [$ini->toDateString(), $fin->toDateString()]);
+
+        $this->postJson('/api/reparto/apartados', ['nombre' => 'Ahorro', 'tipo' => 'ahorro', 'regla' => 'porcentaje', 'valor' => 10, 'frecuencia' => 'mensual', 'prioridad' => 1])
+            ->assertCreated()->assertJsonPath('data.frecuencia', 'reparto');
+        $this->postJson('/api/reparto/apartados', ['nombre' => 'Luz', 'tipo' => 'gasto', 'regla' => 'fijo', 'valor' => 600, 'frecuencia' => 'bimestral', 'prioridad' => 2])
+            ->assertCreated()->assertJsonPath('data.frecuencia', 'bimestral');
+        $this->getJson('/api/reparto/apartados')->assertOk()->assertJsonPath('data.1.ciclo.juntado', 0)->assertJsonPath('data.1.ciclo.falta', 600);
+    }
+
+    public function test_sugerencia_separa_efectivo_tarjeta_y_credito(): void
+    {
+        $this->venta(300);
+        $this->venta(200, 'completada', 'tarjeta');
+        $this->venta(50, 'completada', 'credito');
+        $this->venta(999, 'cancelada', 'tarjeta');
+        $this->apartado(['nombre' => 'Ahorro', 'tipo' => 'ahorro', 'regla' => 'porcentaje', 'valor' => 10]);
+        $hoy = Fechas::hoy();
+
+        $this->getJson("/api/reparto/sugerencia?desde={$hoy}&hasta={$hoy}")->assertOk()
+            ->assertJsonPath('data.vendido.total', 550)
+            ->assertJsonPath('data.vendido.efectivo', 300)
+            ->assertJsonPath('data.vendido.tarjeta', 200)
+            ->assertJsonPath('data.vendido.credito', 50);
     }
 
     private function apartado(array $data): int

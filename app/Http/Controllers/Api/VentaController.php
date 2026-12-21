@@ -80,7 +80,10 @@ class VentaController extends Controller
             'total' => ['nullable', 'numeric', 'min:0'],
             'notas' => ['nullable', 'string'],
             'items' => ['required', 'array', 'min:1'],
-            'items.*.producto_id' => ['required', 'exists:productos,id'],
+            // Venta libre: renglón sin producto del catálogo (nombre + precio), no mueve inventario.
+            'items.*.producto_id' => ['nullable', 'required_without:items.*.nombre', 'exists:productos,id'],
+            'items.*.nombre' => ['nullable', 'string', 'max:150'],
+            'items.*.costo_unitario' => ['nullable', 'numeric', 'min:0'],
             'items.*.cantidad' => ['required', 'integer', 'min:1'],
             'items.*.precio_unitario' => ['nullable', 'numeric', 'min:0'],
             'items.*.descuento' => ['nullable', 'numeric', 'min:0'],
@@ -125,8 +128,22 @@ class VentaController extends Controller
 
         $venta = DB::transaction(function () use ($request, $data, $caja, $fechaVenta, $descontarStock) {
             $items = collect($data['items'])->map(function ($item) use ($descontarStock) {
-                $producto = Producto::lockForUpdate()->findOrFail($item['producto_id']);
                 $cantidad = (int) $item['cantidad'];
+
+                if (empty($item['producto_id'])) {
+                    $nombre = trim((string) ($item['nombre'] ?? ''));
+                    if ($nombre === '' || !isset($item['precio_unitario'])) {
+                        abort(422, 'La venta libre necesita nombre y precio.');
+                    }
+                    $precio = (float) $item['precio_unitario'];
+                    $descuento = (float) ($item['descuento'] ?? 0);
+
+                    return ['producto' => null, 'nombre' => $nombre, 'costo' => (float) ($item['costo_unitario'] ?? 0),
+                        'cantidad' => $cantidad, 'precio' => $precio, 'descuento' => $descuento,
+                        'subtotal' => max(0, ($precio * $cantidad) - $descuento)];
+                }
+
+                $producto = Producto::lockForUpdate()->findOrFail($item['producto_id']);
 
                 if ($descontarStock && $producto->control_stock && $producto->stock < $cantidad) {
                     abort(422, "Stock insuficiente para {$producto->nombre}");
@@ -136,7 +153,8 @@ class VentaController extends Controller
                 $descuento = (float) ($item['descuento'] ?? 0);
                 $subtotal = max(0, ($precio * $cantidad) - $descuento);
 
-                return compact('producto', 'cantidad', 'precio', 'descuento', 'subtotal');
+                return ['producto' => $producto, 'nombre' => $producto->nombre, 'costo' => (float) ($producto->precio_compra ?? 0)]
+                    + compact('cantidad', 'precio', 'descuento', 'subtotal');
             });
 
             $subtotal = $items->sum('subtotal');
@@ -198,16 +216,16 @@ class VentaController extends Controller
 
             foreach ($items as $item) {
                 $venta->items()->create([
-                    'producto_id' => $item['producto']->id,
-                    'nombre_producto' => $item['producto']->nombre,
+                    'producto_id' => $item['producto']?->id,
+                    'nombre_producto' => $item['nombre'],
                     'precio_unitario' => $item['precio'],
-                    'costo_unitario' => $item['producto']->precio_compra ?? 0,
+                    'costo_unitario' => $item['costo'],
                     'cantidad' => $item['cantidad'],
                     'descuento' => $item['descuento'],
                     'subtotal' => $item['subtotal'],
                 ]);
 
-                if ($descontarStock && $item['producto']->control_stock) {
+                if ($descontarStock && $item['producto']?->control_stock) {
                     InventarioService::con(
                         ['tipo' => 'venta', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $item['producto']->precio_compra,
                             'nota' => $fechaVenta ? 'Venta del ' . date('d/m/Y', strtotime($fechaVenta)) . ' capturada después' : null],
