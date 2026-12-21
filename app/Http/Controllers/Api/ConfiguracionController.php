@@ -86,6 +86,13 @@ class ConfiguracionController extends Controller
             'loyalty.valor_punto'     => ['sometimes', 'numeric', 'min:0'],
         ]);
 
+        // Con reglas anidadas (`pos.meta_diaria`…) `validate()` devuelve de `pos` SOLO esas
+        // llaves y descarta el resto (fondo mínimo, IVA, descuento, métodos de pago). Bug del
+        // 2026-12-21: "no se guarda el fondo mínimo". Las secciones son libres: se toman completas.
+        if ($request->has('pos')) {
+            $data['pos'] = $request->input('pos');
+        }
+
         // Campos calculados (attachFacturacionEstado): nunca se guardan.
         if (isset($data['facturacion']) && is_array($data['facturacion'])) {
             unset($data['facturacion']['pac'], $data['facturacion']['lista']);

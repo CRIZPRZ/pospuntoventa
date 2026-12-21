@@ -83,6 +83,18 @@ class RepartoDineroTest extends TestCase
         $this->getJson('/api/reparto/apartados')->assertOk()->assertJsonPath('data.1.ciclo.juntado', 0)->assertJsonPath('data.1.ciclo.falta', 600);
     }
 
+    public function test_guardar_pos_conserva_todos_los_campos_no_solo_las_metas(): void
+    {
+        // Bug: con reglas `pos.meta_*` validate() descartaba fondo mínimo, IVA, etc.
+        $this->putJson('/api/configuracion', ['pos' => ['fondo_minimo_apertura' => '400', 'impuesto' => '8', 'descuento_max' => '15', 'meta_diaria' => '500']])
+            ->assertOk()
+            ->assertJsonPath('pos.fondo_minimo_apertura', '400')
+            ->assertJsonPath('pos.impuesto', '8')
+            ->assertJsonPath('pos.descuento_max', '15')
+            ->assertJsonPath('pos.meta_diaria', '500');
+        $this->putJson('/api/configuracion', ['pos' => ['meta_diaria' => 'abc']])->assertStatus(422);
+    }
+
     public function test_sugerencia_separa_efectivo_tarjeta_y_credito(): void
     {
         $this->venta(300);
