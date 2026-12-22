@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\ApartadoDinero;
+use App\Models\PagoProveedor;
 use App\Models\RepartoDinero;
 use App\Models\RepartoDineroItem;
 use App\Models\Venta;
@@ -36,8 +37,19 @@ class RepartoDineroService
         $porMetodo = DB::table('pagos')->whereIn('venta_id', (clone $q)->select('id'))
             ->selectRaw('metodo, SUM(monto) as total')->groupBy('metodo')->pluck('total', 'metodo');
 
+        // Pagos a proveedores del periodo: ese dinero ya se gastó, no se puede repartir.
+        $proveedores = DB::getSchemaBuilder()->hasTable('pagos_proveedores')
+            ? round((float) PagoProveedor::query()
+                ->whereBetween('created_at', [Fechas::inicioDia($desde), Fechas::finDia($hasta)])
+                ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
+                ->sum('monto'), 2)
+            : 0.0;
+        $total = round((float) (clone $q)->sum('total'), 2);
+
         return [
-            'total'    => round((float) (clone $q)->sum('total'), 2),
+            'total'    => $total,
+            'pagos_proveedores' => $proveedores,
+            'disponible' => round(max(0, $total - $proveedores), 2),
             'ventas'   => (clone $q)->count(),
             'efectivo' => round((float) ($porMetodo['efectivo'] ?? 0), 2),
             'tarjeta'  => round((float) ($porMetodo['tarjeta'] ?? 0), 2),
@@ -121,7 +133,7 @@ class RepartoDineroService
     public function sugerir(string $desde, string $hasta, ?int $sucursalId): array
     {
         $vendido = $this->vendido($desde, $hasta, $sucursalId);
-        $queda = $vendido['total'];
+        $queda = $vendido['disponible'];
         $items = [];
 
         foreach ($this->apartados(true) as $a) {
@@ -158,7 +170,8 @@ class RepartoDineroService
                 throw ValidationException::withMessages(['desde' => "Ya repartiste lo vendido del {$t['desde']} al {$t['hasta']}. Elige otras fechas o elimina ese reparto."]);
             }
 
-            $vendido = $this->vendido($data['desde'], $data['hasta'], $sucursalId)['total'];
+            $periodo = $this->vendido($data['desde'], $data['hasta'], $sucursalId);
+            $vendido = $periodo['total'];
             $items = collect($data['items'])->map(fn ($i) => ['apartado_id' => (int) $i['apartado_id'], 'monto' => round((float) $i['monto'], 2)])
                 ->filter(fn ($i) => $i['monto'] > 0)->values();
             $repartido = round($items->sum('monto'), 2);
@@ -169,8 +182,8 @@ class RepartoDineroService
             if ($items->pluck('apartado_id')->duplicates()->isNotEmpty()) {
                 throw ValidationException::withMessages(['items' => 'Un apartado aparece dos veces.']);
             }
-            if ($repartido > $vendido + 0.001) {
-                throw ValidationException::withMessages(['items' => 'Estás repartiendo $' . number_format($repartido, 2) . ' y en esas fechas se vendieron $' . number_format($vendido, 2) . '.']);
+            if ($repartido > $periodo['disponible'] + 0.001) {
+                throw ValidationException::withMessages(['items' => 'Estás repartiendo $' . number_format($repartido, 2) . ' y en esas fechas quedan $' . number_format($periodo['disponible'], 2) . ' para repartir (vendido menos pagos a proveedores).']);
             }
 
             $apartados = $this->apartados()->keyBy('id');

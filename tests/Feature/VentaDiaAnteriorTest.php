@@ -95,6 +95,29 @@ class VentaDiaAnteriorTest extends TestCase
         $this->assertEquals(180, $r[0]['monto']); // 2 piezas × $90
     }
 
+    public function test_corte_por_periodo_suma_por_dia_y_resta_pagos_a_proveedores(): void
+    {
+        $this->assertSame(201, $this->vender(['fecha_venta' => '2026-12-16'])->getStatusCode());
+        $this->assertSame(201, $this->vender(['fecha_venta' => '2026-12-18'], 1)->getStatusCode());
+        $pago = new \App\Models\PagoProveedor(['concepto' => 'Mercancía', 'monto' => 30, 'metodo_pago' => 'efectivo', 'user_id' => $this->admin->id]);
+        $pago->created_at = Fechas::inicioDia('2026-12-17')->addHours(18); // jueves 17, mediodía MX
+        $pago->save();
+
+        $r = app(CortesController::class)->periodo(Request::create('/x', 'GET', ['fecha_inicio' => '2026-12-14', 'fecha_fin' => '2026-12-20']))->getData(true);
+
+        $this->assertCount(7, $r['por_dia']);
+        $this->assertSame(2, $r['num_ventas']);
+        $this->assertEquals(270, $r['efectivo']);
+        $this->assertEquals(30, $r['pagos_proveedores']);
+        $this->assertEquals(240, $r['efectivo_neto']);
+        $dias = array_column($r['por_dia'], null, 'fecha');
+        $this->assertEquals(180, $dias['2026-12-16']['ventas_totales']);
+        $this->assertEquals(-30, $dias['2026-12-17']['efectivo_neto']);
+        $this->assertEquals(90, $dias['2026-12-18']['efectivo']);
+
+        $this->assertSame(422, app(CortesController::class)->periodo(Request::create('/x', 'GET', ['fecha_inicio' => '2026-01-01', 'fecha_fin' => '2026-12-20']))->getStatusCode());
+    }
+
     public function test_no_toca_la_caja_abierta_de_hoy(): void
     {
         $caja = Caja::query()->create(['empresa_id' => $this->admin->empresa_id, 'user_id' => $this->admin->id, 'fondo_inicial' => 0, 'abierta_at' => now(), 'estado' => 'abierta']);

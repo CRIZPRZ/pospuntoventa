@@ -111,6 +111,27 @@ class RepartoDineroTest extends TestCase
             ->assertJsonPath('data.vendido.credito', 50);
     }
 
+    public function test_pagos_a_proveedores_se_restan_de_lo_que_se_reparte(): void
+    {
+        $this->venta(1000);
+        \App\Models\PagoProveedor::query()->create(['empresa_id' => $this->empresa->id, 'sucursal_id' => $this->sucursal->id,
+            'concepto' => 'Mercancía', 'monto' => 300, 'metodo_pago' => 'efectivo', 'user_id' => $this->user->id]);
+        $id = $this->apartado(['nombre' => 'Renta', 'tipo' => 'gasto', 'regla' => 'fijo', 'valor' => 900, 'frecuencia' => 'reparto']);
+        $hoy = Fechas::hoy();
+
+        $this->getJson("/api/reparto/sugerencia?desde={$hoy}&hasta={$hoy}")->assertOk()
+            ->assertJsonPath('data.vendido.total', 1000)
+            ->assertJsonPath('data.vendido.pagos_proveedores', 300)
+            ->assertJsonPath('data.vendido.disponible', 700)
+            ->assertJsonPath('data.items.0.monto', 700)
+            ->assertJsonPath('data.libre', 0);
+
+        $this->postJson('/api/reparto/repartos', ['desde' => $hoy, 'hasta' => $hoy, 'items' => [['apartado_id' => $id, 'monto' => 800]]])
+            ->assertStatus(422);
+        $this->postJson('/api/reparto/repartos', ['desde' => $hoy, 'hasta' => $hoy, 'items' => [['apartado_id' => $id, 'monto' => 700]]])
+            ->assertCreated();
+    }
+
     private function apartado(array $data): int
     {
         return $this->postJson('/api/reparto/apartados', $data + ['prioridad' => 1])->assertCreated()->json('data.id');

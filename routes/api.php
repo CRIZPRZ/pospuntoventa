@@ -224,6 +224,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     // Cortes
     Route::middleware('can:ver cortes')->group(function () {
         Route::get('cortes/hoy', [CortesController::class, 'hoy']);
+        Route::get('cortes/periodo', [CortesController::class, 'periodo']);
         Route::get('cortes/{id}/ticket', [CortesController::class, 'ticket']);
     });
     Route::middleware('can:gestionar cortes')->group(function () {
