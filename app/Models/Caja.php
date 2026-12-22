@@ -13,6 +13,7 @@ class Caja extends Model
         'empresa_id', 'sucursal_id', 'user_id', 'fondo_inicial', 'total_efectivo', 'total_tarjeta',
         'total_credito', 'total_ventas', 'efectivo_contado', 'diferencia',
         'num_transacciones', 'abierta_at', 'cerrada_at', 'cerrada_por', 'estado', 'observaciones',
+        'entregada_a', 'recibida_de_caja_id',
     ];
 
     protected $casts = [
@@ -50,6 +51,18 @@ class Caja extends Model
     public function cerradaPor(): BelongsTo
     {
         return $this->belongsTo(User::class, 'cerrada_por');
+    }
+
+    /** A quién se entregó al cambiar de turno (null = cierre normal). */
+    public function entregadaA(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'entregada_a');
+    }
+
+    /** Caja del turno anterior de la que se recibió el efectivo. */
+    public function recibidaDe(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'recibida_de_caja_id');
     }
 
     public function ventas(): HasMany

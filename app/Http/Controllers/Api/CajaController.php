@@ -106,54 +106,146 @@ class CajaController extends Controller
             'observaciones'    => ['nullable', 'string'],
         ]);
 
-        if ($this->modoCaja() === 'compartida') {
-            // Cierra la caja abierta de la sucursal (cualquier usuario puede cerrarla)
-            $cajaQ = Caja::where('estado', 'abierta')->latest('abierta_at');
-            $this->applySucursalScope($cajaQ);
-            $caja = $cajaQ->first();
-        } else {
-            $caja = Caja::where('user_id', $request->user()->id)
-                ->where('estado', 'abierta')
-                ->latest('abierta_at')
-                ->first();
-        }
-
+        $caja = $this->cajaParaCerrar($request);
         if (! $caja) {
             return response()->json(['message' => 'No hay caja abierta para cerrar'], 404);
         }
 
-        $userId = $request->user()->id;
-
-        $caja = DB::transaction(function () use ($caja, $data, $userId) {
-            // Bloqueada: un retiro o una venta simultánea no puede quedar fuera del cierre.
-            $caja = Caja::lockForUpdate()->findOrFail($caja->id);
-            abort_if($caja->estado !== 'abierta', 422, 'Esta caja ya se cerró.');
-            $esperado        = app(CajaDineroService::class)->resumenCaja($caja)['efectivo_esperado'];
-            $efectivoContado = (float) $data['efectivo_contado'];
-            $observaciones   = collect([
-                $caja->observaciones,
-                $data['observaciones'] ?? $data['notas'] ?? null,
-                'Efectivo contado: $' . number_format($efectivoContado, 2, '.', ''),
-            ])->filter()->implode("\n");
-
-            $caja->update([
-                'cerrada_at'       => now(),
-                'cerrada_por'      => $userId,
-                'estado'           => 'cerrada',
-                'efectivo_contado' => $efectivoContado,
-                'diferencia'       => round($efectivoContado - $esperado, 2),
-                'observaciones'    => $observaciones,
-            ]);
-
-            return $caja->fresh(['user', 'cerradaPor']);
-        });
+        $caja = DB::transaction(fn () => $this->cerrarCaja(
+            $caja, (float) $data['efectivo_contado'], $data['observaciones'] ?? $data['notas'] ?? null, $request->user()->id
+        ));
 
         return response()->json($caja);
     }
 
+    /**
+     * Quiénes pueden recibir la caja al cambiar de turno: usuarios del negocio (sin el
+     * actual). `tiene_caja_abierta` = ya tiene su propia caja abierta en esta sucursal.
+     */
+    public function receptores(Request $request)
+    {
+        $yo = $request->user();
+        $abiertas = $this->applySucursalScope(Caja::where('estado', 'abierta'))->pluck('user_id')->all();
+
+        $usuarios = \App\Models\User::query()
+            ->where('empresa_id', $yo->empresa_id)
+            ->where('id', '!=', $yo->id)
+            ->where(fn ($q) => $q->whereNull('is_superadmin')->orWhere('is_superadmin', false))
+            ->orderBy('name')
+            ->get(['id', 'name'])
+            ->map(fn ($u) => [
+                'id' => $u->id,
+                'name' => $u->name,
+                'tiene_caja_abierta' => $this->modoCaja() === 'individual' && in_array($u->id, $abiertas, true),
+            ]);
+
+        return response()->json(['data' => $usuarios]);
+    }
+
+    /**
+     * Entrega de turno: cierra la caja con el conteo y en el mismo paso abre la caja de
+     * quien la recibe con ese mismo conteo como fondo inicial. Todo o nada.
+     */
+    public function entregar(Request $request)
+    {
+        $data = $request->validate([
+            'efectivo_contado' => ['required', 'numeric', 'min:0'],
+            // Efectivo físico que pasa al siguiente turno. Si no viene, es el contado
+            // (difiere cuando el conteo incluye tickets de gasto pagados de la caja).
+            'efectivo_entregado' => ['nullable', 'numeric', 'min:0'],
+            'recibe_user_id'   => ['required', 'integer'],
+            'notas'            => ['nullable', 'string'],
+        ], [
+            'recibe_user_id.required' => 'Elige a quién le entregas la caja.',
+        ]);
+
+        $yo = $request->user();
+        $recibe = \App\Models\User::query()->where('empresa_id', $yo->empresa_id)->find($data['recibe_user_id']);
+        if (! $recibe || $recibe->is_superadmin) {
+            return response()->json(['message' => 'Ese usuario no es de tu negocio.'], 422);
+        }
+        if ($recibe->id === $yo->id) {
+            return response()->json(['message' => 'No puedes entregarte la caja a ti mismo.'], 422);
+        }
+
+        $caja = $this->cajaParaCerrar($request);
+        if (! $caja) {
+            return response()->json(['message' => 'No hay caja abierta para entregar'], 404);
+        }
+
+        $resultado = DB::transaction(function () use ($caja, $data, $yo, $recibe) {
+            if ($this->modoCaja() === 'individual') {
+                $yaTiene = $this->applySucursalScope(Caja::where('estado', 'abierta')->where('user_id', $recibe->id))
+                    ->lockForUpdate()->exists();
+                abort_if($yaTiene, 422, "{$recibe->name} ya tiene una caja abierta. Que la cierre primero o entrégale el efectivo en esa caja.");
+            }
+
+            $contado = (float) $data['efectivo_contado'];
+            $fondo   = (float) ($data['efectivo_entregado'] ?? $contado);
+            $cerrada = $this->cerrarCaja($caja, $contado, $data['notas'] ?? null, $yo->id, $recibe->id);
+
+            $nueva = Caja::create([
+                'user_id'             => $recibe->id,
+                'sucursal_id'         => $cerrada->sucursal_id,
+                'fondo_inicial'       => $fondo,
+                'abierta_at'          => now(),
+                'estado'              => 'abierta',
+                'recibida_de_caja_id' => $cerrada->id,
+                'observaciones'       => "Recibida de {$yo->name} (entrega de turno) con $" . number_format($fondo, 2, '.', ''),
+            ]);
+
+            return ['cerrada' => $cerrada, 'nueva' => $nueva->fresh(['user'])];
+        });
+
+        return response()->json($resultado);
+    }
+
+    /** Caja que cierra/entrega el usuario: la de la sucursal (compartida) o la suya (individual). */
+    private function cajaParaCerrar(Request $request): ?Caja
+    {
+        if ($this->modoCaja() === 'compartida') {
+            // Cierra la caja abierta de la sucursal (cualquier usuario puede cerrarla)
+            $cajaQ = Caja::where('estado', 'abierta')->latest('abierta_at');
+            $this->applySucursalScope($cajaQ);
+
+            return $cajaQ->first();
+        }
+
+        return Caja::where('user_id', $request->user()->id)
+            ->where('estado', 'abierta')
+            ->latest('abierta_at')
+            ->first();
+    }
+
+    /** Cierra con el conteo. Llamar dentro de una transacción. */
+    private function cerrarCaja(Caja $caja, float $efectivoContado, ?string $nota, int $userId, ?int $entregadaA = null): Caja
+    {
+        // Bloqueada: un retiro o una venta simultánea no puede quedar fuera del cierre.
+        $caja = Caja::lockForUpdate()->findOrFail($caja->id);
+        abort_if($caja->estado !== 'abierta', 422, 'Esta caja ya se cerró.');
+        $esperado      = app(CajaDineroService::class)->resumenCaja($caja)['efectivo_esperado'];
+        $observaciones = collect([
+            $caja->observaciones,
+            $nota,
+            'Efectivo contado: $' . number_format($efectivoContado, 2, '.', ''),
+        ])->filter()->implode("\n");
+
+        $caja->update([
+            'cerrada_at'       => now(),
+            'cerrada_por'      => $userId,
+            'entregada_a'      => $entregadaA,
+            'estado'           => 'cerrada',
+            'efectivo_contado' => $efectivoContado,
+            'diferencia'       => round($efectivoContado - $esperado, 2),
+            'observaciones'    => $observaciones,
+        ]);
+
+        return $caja->fresh(['user', 'cerradaPor', 'entregadaA']);
+    }
+
     public function cortes(Request $request)
     {
-        $query = $this->applySucursalScope(Caja::with(['user', 'cerradaPor'])->latest('abierta_at'));
+        $query = $this->applySucursalScope(Caja::with(['user', 'cerradaPor', 'entregadaA:id,name'])->latest('abierta_at'));
 
         if (! $request->user()->hasRole('admin')) {
             $query->where('user_id', $request->user()->id);
@@ -165,6 +257,7 @@ class CajaController extends Controller
             if ($corte->cerrada_por) {
                 $corte->setAttribute('cerrada_por_nombre', $corte->cerradaPor?->name);
             }
+            $corte->setAttribute('entregada_a_nombre', $corte->entregadaA?->name);
             return $corte;
         });
 

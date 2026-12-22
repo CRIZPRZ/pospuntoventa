@@ -207,6 +207,9 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::get('apertura', [CajaController::class, 'apertura']);
         Route::post('abrir', [CajaController::class, 'abrir']);
         Route::post('cerrar', [CajaController::class, 'cerrar']);
+        // Entrega de turno: cierra con el conteo y abre la caja de quien recibe con ese fondo.
+        Route::get('receptores', [CajaController::class, 'receptores']);
+        Route::post('entregar', [CajaController::class, 'entregar']);
         Route::get('cortes', [CajaController::class, 'cortes']);
         Route::get('cortes/{caja}', [CajaController::class, 'corte']);
         // Caja chica, caja grande, etc. (crear/editar/cancelar: solo admin, en el controlador)
