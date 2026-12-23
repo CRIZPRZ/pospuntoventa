@@ -248,6 +248,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     // Reportes
     Route::middleware('can:ver reportes')->group(function () {
         Route::prefix('reportes')->group(function () {
+            Route::get('evolucion-inventario', [ReportesController::class, 'evolucionInventario']);
             Route::get('general', [ReportesController::class, 'general']);
             Route::get('ventas-por-dia', [ReportesController::class, 'ventasPorDia']);
             Route::get('productos-top', [ReportesController::class, 'productosTop']);

@@ -27,3 +27,11 @@ Schedule::call(function () {
 
 // Cortes compartidos cuyo enlace ya venció
 Schedule::call(fn () => \App\Models\CorteCompartido::where('expira_at', '<', now())->delete())->dailyAt('09:00')->name('borrar-cortes-compartidos');
+
+// Foto del valor del inventario con que cerró ayer cada negocio. Si una noche no corre, Reportes reconstruye ese día.
+Schedule::call(function (\App\Services\EvolucionInventarioService $service) {
+    $ayer = now(\App\Support\Fechas::tz())->subDay()->toDateString();
+    foreach (\Illuminate\Support\Facades\DB::table('empresas')->pluck('id') as $empresaId) {
+        rescue(fn () => $service->tomarFoto((int) $empresaId, $ayer));
+    }
+})->dailyAt('00:05')->timezone(\App\Support\Fechas::tz())->name('foto-inventario');

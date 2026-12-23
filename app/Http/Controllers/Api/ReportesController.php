@@ -45,6 +45,18 @@ class ReportesController extends Controller
             ->pluck('id');
     }
 
+    /** Valor del inventario día por día y qué lo movió: compras, productos nuevos, ventas y otros. */
+    public function evolucionInventario(Request $request, \App\Services\EvolucionInventarioService $service)
+    {
+        $data = $request->validate([
+            'fecha_inicio' => ['required', 'date_format:Y-m-d'],
+            'fecha_fin'    => ['required', 'date_format:Y-m-d', 'after_or_equal:fecha_inicio'],
+            'sucursal_id'  => ['nullable', 'integer'],
+        ]);
+
+        return response()->json(['data' => $service->evolucion((int) app('tenant_id'), $this->sucursalId($request), $data['fecha_inicio'], $data['fecha_fin'])]);
+    }
+
     public function general(Request $request)
     {
         $request->validate([

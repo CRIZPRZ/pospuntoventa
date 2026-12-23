@@ -640,3 +640,10 @@ php artisan migrate --force
 ## Primeros pasos y meta del periodo (2026-12-23)
 - `GET /api/primeros-pasos` (solo `auth`, `PrimerosPasosController`): cada paso de "Configura tu negocio" según lo que existe en el negocio (datos o logo, producto, alguna caja aunque esté cerrada, venta, más de un usuario). **Bug resuelto**: vivía solo en `localStorage`, así que en otro navegador o equipo salía pendiente lo ya hecho.
 - `meta` de `GET /reportes/general` trae `base` (`semanal` | `diaria` | `proporcional`), `monto_base` y `dias`, para explicar en pantalla de dónde sale la cifra. La regla no cambió: 7 días = meta semanal; otro periodo = meta diaria × días.
+
+## Evolución del inventario (2026-12-23)
+- `GET /api/reportes/evolucion-inventario?fecha_inicio&fecha_fin&sucursal_id` (`can:ver reportes`, `EvolucionInventarioService`): valor del inventario (piezas, costo, venta, ganancia potencial) al cierre de cada día y qué lo movió: `compras`, `nuevos`, `vendido` y `otros` (lo que falta para cuadrar: mermas, conteos, cambios de precio, borrados, Mercado Libre). Siempre se cumple inicio + compras + nuevos − vendido + otros = fin. Máximo 366 días; `null` si no hay datos.
+- Tabla `inventario_diario`: foto por sucursal, tomada a las 00:05 del negocio (`foto-inventario`, requiere el cron del scheduler) con los precios de ese día. Un día sin foto se reconstruye desde el kardex a precios actuales (`aproximado: true`). Antes del kardex (2026-12-15) no hay datos.
+- **Subir existencias a mano (`ajuste` positivo) cuenta como compra** (decisión del dueño), salvo con un motivo de `MOTIVOS_NO_COMPRA`. Si se agrega un motivo rápido que no sea compra en `motivosAjuste.js` (frontend), agregarlo también ahí.
+- `nuevos` = alta de productos con existencia e importación de Excel. La existencia que ya había al activar el kardex no cuenta como entrada.
+- Test: `tests/Feature/EvolucionInventarioTest.php`.
