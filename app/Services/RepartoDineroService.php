@@ -119,8 +119,15 @@ class RepartoDineroService
 
                 $fila = $a->toArray();
 
+                $ciclo = $this->estadoCiclo($fila, Fechas::hoy());
+                // El ciclo pasado, para que al empezar uno nuevo no parezca que lo repartido se perdió.
+                $anterior = $ciclo && $total > 0
+                    ? $this->estadoCiclo($fila, Carbon::parse($ciclo['desde'])->subDay()->toDateString())
+                    : null;
+
                 return $fila + [
-                    'ciclo'           => $this->estadoCiclo($fila, Fechas::hoy()),
+                    'ciclo'           => $ciclo,
+                    'ciclo_anterior'  => $anterior,
                     'acumulado'       => $total,
                     'falta'           => $falta,
                     'liquidada'       => $falta === 0.0,

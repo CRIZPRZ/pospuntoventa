@@ -83,6 +83,20 @@ class RepartoDineroTest extends TestCase
         $this->getJson('/api/reparto/apartados')->assertOk()->assertJsonPath('data.1.ciclo.juntado', 0)->assertJsonPath('data.1.ciclo.falta', 600);
     }
 
+    public function test_al_empezar_otra_semana_se_ve_lo_repartido_la_pasada(): void
+    {
+        $this->travelTo(Fechas::inicioDia('2026-12-18')->addHours(12));
+        $this->venta(1000);
+        $id = $this->apartado(['nombre' => 'Renta', 'tipo' => 'gasto', 'regla' => 'fijo', 'valor' => 425, 'frecuencia' => 'semanal']);
+        $this->getJson('/api/reparto/apartados')->assertJsonPath('data.0.ciclo_anterior', null);
+
+        $this->travelTo(Fechas::inicioDia('2026-12-23')->addHours(12));
+        $this->postJson('/api/reparto/repartos', ['desde' => '2026-12-14', 'hasta' => '2026-12-20', 'items' => [['apartado_id' => $id, 'monto' => 400]]])->assertCreated();
+        $a = $this->getJson('/api/reparto/apartados')->assertOk()->json('data.0');
+        $this->assertEquals([0, 425], [$a['ciclo']['juntado'], $a['ciclo']['falta']]);
+        $this->assertEquals(['2026-12-14', '2026-12-20', 400, 25], [$a['ciclo_anterior']['desde'], $a['ciclo_anterior']['hasta'], $a['ciclo_anterior']['juntado'], $a['ciclo_anterior']['falta']]);
+    }
+
     public function test_guardar_pos_conserva_todos_los_campos_no_solo_las_metas(): void
     {
         // Bug: con reglas `pos.meta_*` validate() descartaba fondo mínimo, IVA, etc.
