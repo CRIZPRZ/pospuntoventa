@@ -4,8 +4,16 @@ namespace App\Http\Controllers\Api;
 
 use App\Support\Fechas;
 use App\Http\Controllers\Controller;
+use App\Models\CorteCompartido;
+use App\Models\Empresa;
+use App\Models\Sucursal;
+use App\Models\User;
+use App\Services\WhatsAppService;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class CortesController extends Controller
 {
@@ -276,6 +284,102 @@ class CortesController extends Controller
             'por_dia'             => $porDia,
             'ventas_departamento' => $deptos,
         ]);
+    }
+
+    /**
+     * Enlace público del corte. Guarda una COPIA de lo que ve quien lo comparte: el enlace no da
+     * acceso a otros días ni cambia con las ventas que se registren o cancelen después.
+     */
+    public function compartir(Request $request)
+    {
+        $request->validate([
+            'tipo'         => ['required', 'in:dia,periodo'],
+            'fecha'        => ['required_if:tipo,dia', 'date_format:Y-m-d'],
+            'fecha_inicio' => ['required_if:tipo,periodo', 'date_format:Y-m-d'],
+            'fecha_fin'    => ['required_if:tipo,periodo', 'date_format:Y-m-d'],
+            'cajero_id'    => ['nullable', 'integer'],
+        ]);
+
+        $respuesta = $request->tipo === 'dia' ? $this->hoy($request) : $this->periodo($request);
+        if ($respuesta->getStatusCode() !== 200) {
+            return $respuesta;
+        }
+
+        $empresaId  = (int) $request->user()->empresa_id;
+        $sucursalId = app()->bound('sucursal_id') ? (int) app('sucursal_id') : null;
+        $corte      = $respuesta->getData(true);
+        if ($request->tipo === 'periodo') {
+            $corte['cajero'] = $request->filled('cajero_id')
+                ? (User::where('empresa_id', $empresaId)->whereKey($request->integer('cajero_id'))->value('name') ?? 'N/A')
+                : 'TODOS';
+        }
+
+        $compartido = CorteCompartido::create([
+            'empresa_id' => $empresaId,
+            'user_id'    => $request->user()->id,
+            'token'      => Str::random(48),
+            'tipo'       => $request->tipo,
+            'datos'      => [
+                'corte'    => $corte,
+                'negocio'  => app(WhatsAppService::class)->resolveConfiguredBusinessName($empresaId, $sucursalId) ?: Empresa::whereKey($empresaId)->value('nombre'),
+                'sucursal' => $sucursalId ? Sucursal::whereKey($sucursalId)->value('nombre') : null,
+            ],
+            'expira_at'  => now()->addDays(CorteCompartido::DIAS_VIGENCIA),
+        ]);
+
+        return response()->json([
+            'token'     => $compartido->token,
+            'url'       => config('app.frontend_url') . '/corte/' . $compartido->token,
+            'expira_at' => $compartido->expira_at,
+        ], 201);
+    }
+
+    /** Público, sin sesión: solo lo guardado al compartir. */
+    public function verCompartido(string $token)
+    {
+        $compartido = $this->buscarCompartido($token);
+        $logo = $this->logoDe($compartido);
+
+        return response()->json($compartido->datos + [
+            'tipo'          => $compartido->tipo,
+            'logo_url'      => $logo ? asset("storage/{$logo}") : null,
+            'compartido_at' => $compartido->created_at,
+            'expira_at'     => $compartido->expira_at,
+        ])->header('Cache-Control', 'no-store')->header('X-Robots-Tag', 'noindex');
+    }
+
+    /** El mismo corte compartido, para guardar o imprimir. */
+    public function pdfCompartido(string $token)
+    {
+        $compartido = $this->buscarCompartido($token);
+        $datos = $compartido->datos;
+        $corte = $datos['corte'];
+
+        // Incrustado: DomPDF no sale a internet. Solo formatos que sabe dibujar.
+        $logo = $this->logoDe($compartido);
+        $mime = $logo ? Storage::disk('public')->mimeType($logo) : null;
+        $logo = in_array($mime, ['image/png', 'image/jpeg', 'image/gif'], true)
+            ? "data:{$mime};base64," . base64_encode(Storage::disk('public')->get($logo))
+            : null;
+
+        $nombre = $compartido->tipo === 'dia' ? "corte-{$corte['fecha']}" : "corte-{$corte['fecha_inicio']}-al-{$corte['fecha_fin']}";
+
+        return Pdf::loadView('cortes.pdf', $datos + ['tipo' => $compartido->tipo, 'logo' => $logo, 'compartido' => $compartido])
+            ->setPaper('letter')->setOption('isFontSubsettingEnabled', true)
+            ->download("{$nombre}.pdf")
+            ->header('Cache-Control', 'no-store')->header('X-Robots-Tag', 'noindex');
+    }
+
+    private function buscarCompartido(string $token): CorteCompartido
+    {
+        return CorteCompartido::where('token', $token)->where('expira_at', '>', now())->first()
+            ?? abort(404, 'Este enlace ya no está disponible.');
+    }
+
+    private function logoDe(CorteCompartido $compartido): ?string
+    {
+        return collect(Storage::disk('public')->files("config/{$compartido->empresa_id}"))
+            ->first(fn ($f) => str_starts_with(basename($f), 'logo_'));
     }
 
     public function generar(Request $request)

@@ -617,3 +617,11 @@ php artisan migrate --force
 - `RegistrarVentaService` tiene la lógica que estaba en `VentaController@store` (reglas, caja abierta, registrar, totales de caja). Todo cambio al registro de ventas va ahí; no depende del request.
 - La venta queda con `tipo_pago='tarjeta'` y `pagos.referencia` = id del pago: cortes y reportes no cambian. La comisión de Mercado Pago no se registra.
 - Tests: `tests/Feature/MercadoPagoTerminalTest.php` (todo simulado). **Pendiente: probar con una cuenta y una terminal reales.**
+
+## Compartir corte por enlace (2026-12-22)
+- `POST /api/cortes/compartir` (`can:ver cortes`) `{tipo: dia, fecha}` o `{tipo: periodo, fecha_inicio, fecha_fin}` + `cajero_id?` → `{url, expira_at}`. La URL es del frontend (`FRONTEND_URL/corte/{token}`).
+- `GET /api/cortes-compartidos/{token}`: PÚBLICO, sin sesión. Tabla `cortes_compartidos`: guarda una COPIA del corte (`datos`), no los filtros. Así el enlace no da acceso a otros días ni cambia después, y la ruta pública no toca datos del tenant. No convertirlo en consulta en vivo.
+- Vence a los 30 días (`CorteCompartido::DIAS_VIGENCIA`); vencido o inexistente responde 404 y una tarea diaria borra los vencidos.
+- WhatsApp se abre con `wa.me` (el usuario elige el contacto): no usa el módulo WhatsApp ni la sesión QR.
+- Test: `tests/Feature/CorteCompartidoTest.php`.
+- PDF: `GET /api/cortes-compartidos/{token}/pdf` (público, vista `resources/views/cortes/pdf.blade.php`, DomPDF, carta). Sale de la misma copia guardada. Un campo nuevo del corte se agrega también ahí.
