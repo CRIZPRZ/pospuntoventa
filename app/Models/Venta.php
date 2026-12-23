@@ -8,6 +8,7 @@ use Illuminate\Support\Str;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use App\Models\Empresa;
 
 class Venta extends Model
@@ -86,6 +87,12 @@ class Venta extends Model
     public function pagos(): HasMany
     {
         return $this->hasMany(Pago::class);
+    }
+
+    /** Cobro en la terminal de Mercado Pago con el que se pagó, si lo hubo. */
+    public function cobroTerminal(): HasOne
+    {
+        return $this->hasOne(CobroTerminal::class);
     }
 
     public function cliente(): BelongsTo

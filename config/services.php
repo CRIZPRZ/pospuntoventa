@@ -98,6 +98,15 @@ return [
         'usd_rate' => env('MELI_USD_RATE', 0.05),
     ],
 
+    // Cobro con terminal Point. Una sola aplicación de EventPOS; cada negocio conecta su cuenta por OAuth.
+    'mercadopago' => [
+        'client_id'      => env('MERCADOPAGO_CLIENT_ID'),
+        'client_secret'  => env('MERCADOPAGO_CLIENT_SECRET'),
+        'webhook_secret' => env('MERCADOPAGO_WEBHOOK_SECRET'),
+        // Debe ser idéntica a la registrada en la aplicación. Default: {FRONTEND_URL}/mercado-pago/callback
+        'redirect_uri'   => env('MERCADOPAGO_REDIRECT_URI'),
+    ],
+
     'whatsapp' => [
         'app_id' => env('WHATSAPP_APP_ID'),
         'app_secret' => env('WHATSAPP_APP_SECRET'),

@@ -21,6 +21,7 @@ use App\Http\Controllers\Api\ClienteController;
 use App\Http\Controllers\Api\ConfiguracionController;
 use App\Http\Controllers\Api\CortesController;
 use App\Http\Controllers\Api\MercadoLibreController;
+use App\Http\Controllers\Api\MercadoPagoController;
 use App\Http\Controllers\Api\ProductoController;
 use App\Http\Controllers\Api\InventarioController;
 use App\Http\Controllers\Api\RegisterController;
@@ -414,6 +415,26 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::get('ventas/{venta}/cfdi/pdf',       [FacturacionController::class, 'downloadPdf']);
     });
 
+    // Mercado Pago: cobro con terminal Point. La conexión y las terminales son solo del admin (validado en el controlador).
+    Route::prefix('mercado-pago')->middleware('module:mercado_pago')->group(function () {
+        Route::get('/', [MercadoPagoController::class, 'estado']);
+        Route::get('auth-url', [MercadoPagoController::class, 'authUrl']);
+        Route::post('connect', [MercadoPagoController::class, 'connect'])->middleware('throttle:10,1');
+        Route::post('disconnect', [MercadoPagoController::class, 'disconnect']);
+        Route::post('terminales', [MercadoPagoController::class, 'guardarTerminal']);
+        Route::delete('terminales/{id}', [MercadoPagoController::class, 'quitarTerminal']);
+
+        Route::middleware('can:realizar ventas')->group(function () {
+            Route::get('terminales', [MercadoPagoController::class, 'terminales']);
+            Route::post('cobros', [MercadoPagoController::class, 'cobrar']);
+            Route::get('cobros/pendiente', [MercadoPagoController::class, 'pendiente']);
+            Route::get('cobros/{uuid}', [MercadoPagoController::class, 'cobro']);
+            Route::post('cobros/{uuid}/cancelar', [MercadoPagoController::class, 'cancelar']);
+            Route::post('cobros/{uuid}/reintentar', [MercadoPagoController::class, 'reintentar']);
+            Route::post('cobros/{uuid}/devolver', [MercadoPagoController::class, 'devolver']);
+        });
+    });
+
     // Mercado Libre
     Route::prefix('mercado-libre')->group(function () {
 
@@ -540,3 +561,6 @@ Route::get('mercado-libre/callback', [MercadoLibreController::class, 'callback']
 
 // Mercado Libre webhook (no auth required - ML sends directly)
 Route::post('mercado-libre/webhook', [MercadoLibreController::class, 'webhook']);
+
+// Avisos de cobros con terminal: sin sesión, se valida la firma x-signature.
+Route::post('mercado-pago/webhook', [MercadoPagoController::class, 'webhook']);

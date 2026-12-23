@@ -49,7 +49,7 @@ class Empresa extends Model
      * de plan, PlanesSeeder, billing:audit-production) no los tocan; si no, lo que el
      * superadmin apaga se reactivaría solo en el siguiente cobro.
      */
-    public const MODULOS_POR_EMPRESA = ['puntos_lealtad'];
+    public const MODULOS_POR_EMPRESA = ['puntos_lealtad', 'mercado_pago'];
 
     public function modulos(): HasMany
     {
