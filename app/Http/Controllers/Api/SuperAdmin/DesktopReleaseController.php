@@ -39,6 +39,14 @@ class DesktopReleaseController extends Controller
         ]]);
     }
 
+    /** Público: la app de Windows lo muestra una vez después de actualizarse. Son las mismas notas de latest.yml. */
+    public function novedades(Request $request)
+    {
+        $data = $request->validate(['version' => ['required', 'string', 'max:15'], 'desde' => ['nullable', 'string', 'max:15']]);
+
+        return response()->json(['data' => $this->service->novedades($data['version'], $data['desde'] ?? null)]);
+    }
+
     public function store(Request $request)
     {
         $data = $request->validate([

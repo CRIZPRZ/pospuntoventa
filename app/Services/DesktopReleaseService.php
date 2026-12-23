@@ -56,6 +56,16 @@ class DesktopReleaseService
         return $publicadas->firstWhere('porcentaje', 100) ?? $publicadas->first();
     }
 
+    /** Lo nuevo para un equipo que pasó de `$desde` a `$version` (pudo saltarse versiones), de la más nueva a la más vieja. */
+    public function novedades(string $version, ?string $desde): Collection
+    {
+        return DesktopRelease::where('estado', 'publicada')->whereNotNull('notas')->get(['version', 'notas'])
+            ->filter(fn ($r) => $desde
+                ? version_compare($r->version, $version, '<=') && version_compare($r->version, $desde, '>')
+                : $r->version === $version)
+            ->sort(fn ($a, $b) => version_compare($b->version, $a->version))->take(5)->values();
+    }
+
     public function sugerida(): string
     {
         $mayor = DesktopRelease::where('estado', '!=', 'error')->pluck('version')

@@ -665,3 +665,8 @@ php artisan migrate --force
 - No se surten ni se ajustan (422). Pantallas que mueven existencias piden `GET /productos?kits=sin` (`solo` = únicamente kits). No se puede eliminar un producto que está en un kit. No se publican en Mercado Libre (ML ya tiene sus propios kits en `producto_meli_kits`, que son otra cosa).
 - Test: `tests/Feature/KitsTest.php`.
 - Tickets (vista, térmico por red y WhatsApp) listan lo que lleva cada kit con `VentaItem::contenidoKit()`; en el frontend, `escpos.js`, `printTicket.js` y el detalle de Ventas leen `item.componentes`. Un kit se devuelve completo, no por pieza.
+
+## Ventana "Qué hay de nuevo" en la app de Windows (2026-12-23)
+- Muestra las `notas` de la versión que se escriben en superadmin → Instalable. `GET /api/desktop-releases/novedades?version=&desde=` (público; son las mismas notas de `latest.yml`) devuelve solo versiones publicadas, incluidas las que el equipo se saltó.
+- Frontend: `DesktopNovedades.jsx` (cuándo sale) y `NovedadesModal.jsx` (la ventana, también usada por "Ver cómo se verá"). Sale una vez por computadora (`localStorage` `novedades-version`), con sesión iniciada y sin productos en una venta. Existe desde la versión siguiente a la 1.0.8.
+- Formato de las notas: un renglón por novedad, `- Título: explicación`.

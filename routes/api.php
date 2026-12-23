@@ -476,6 +476,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
 });
 
 // Borrador del instalable: enlace firmado que entrega el panel de superadmin (vence en 2 h).
+Route::get('desktop-releases/novedades', [DesktopReleaseController::class, 'novedades'])->middleware('throttle:60,1');
 Route::get('desktop-releases/{release}/borrador', [DesktopReleaseController::class, 'descargarBorrador'])
     ->middleware(['signed:relative', 'throttle:20,1'])->name('desktop-releases.borrador');
 

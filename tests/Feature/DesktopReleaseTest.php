@@ -180,4 +180,18 @@ class DesktopReleaseTest extends TestCase
         $this->getJson('/api/superadmin/desktop-releases')->assertForbidden();
         $this->postJson('/api/superadmin/desktop-releases', ['version' => '1.0.3'])->assertForbidden();
     }
+
+    public function test_novedades_solo_de_versiones_publicadas_y_desde_la_que_tenia_el_equipo(): void
+    {
+        foreach ([['1.0.8', 'publicada', 'A'], ['1.0.9', 'publicada', 'B'], ['1.0.10', 'publicada', 'C'], ['1.0.11', 'borrador', 'D'], ['1.0.7', 'publicada', null]] as [$v, $e, $n]) {
+            DesktopRelease::create(['uuid' => (string) \Illuminate\Support\Str::uuid(), 'version' => $v, 'estado' => $e, 'notas' => $n]);
+        }
+        $ver = fn (string $q) => $this->getJson("/api/desktop-releases/novedades?{$q}")->assertOk()->json('data.*.notas');
+        $this->assertSame(['C', 'B'], $ver('version=1.0.10&desde=1.0.8'));
+        $this->assertSame(['C'], $ver('version=1.0.10'));
+        $this->assertSame([], $ver('version=1.0.11'));
+        $this->assertSame([], $ver('version=1.0.7'));
+        $this->assertSame([], $ver('version=1.0.10&desde=1.0.10'));
+        $this->getJson('/api/desktop-releases/novedades')->assertStatus(422);
+    }
 }
