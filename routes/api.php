@@ -231,6 +231,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     Route::middleware('can:ver cortes')->group(function () {
         Route::get('cortes/hoy', [CortesController::class, 'hoy']);
         Route::get('cortes/periodo', [CortesController::class, 'periodo']);
+        Route::post('cortes/compartir', [CortesController::class, 'compartir'])->middleware('throttle:20,1');
         Route::get('cortes/{id}/ticket', [CortesController::class, 'ticket']);
     });
     Route::middleware('can:gestionar cortes')->group(function () {
@@ -540,3 +541,7 @@ Route::get('mercado-libre/callback', [MercadoLibreController::class, 'callback']
 
 // Mercado Libre webhook (no auth required - ML sends directly)
 Route::post('mercado-libre/webhook', [MercadoLibreController::class, 'webhook']);
+
+// Corte compartido por enlace — NO auth, el token es la llave
+Route::get('cortes-compartidos/{token}', [CortesController::class, 'verCompartido'])->middleware('throttle:60,1');
+Route::get('cortes-compartidos/{token}/pdf', [CortesController::class, 'pdfCompartido'])->middleware('throttle:20,1');

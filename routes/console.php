@@ -24,3 +24,6 @@ Schedule::call(function () {
         ->whereDate('fecha_vencimiento', '<', now()->toDateString())
         ->update(['status' => 'vencida']);
 })->dailyAt('01:00')->name('vencer-cotizaciones');
+
+// Cortes compartidos cuyo enlace ya venció
+Schedule::call(fn () => \App\Models\CorteCompartido::where('expira_at', '<', now())->delete())->dailyAt('09:00')->name('borrar-cortes-compartidos');
