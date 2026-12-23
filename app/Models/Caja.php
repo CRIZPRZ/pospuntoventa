@@ -11,7 +11,7 @@ class Caja extends Model
 {
     protected $fillable = [
         'empresa_id', 'sucursal_id', 'user_id', 'fondo_inicial', 'total_efectivo', 'total_tarjeta',
-        'total_credito', 'total_ventas', 'efectivo_contado', 'diferencia',
+        'total_credito', 'total_ventas', 'efectivo_contado', 'conteo', 'diferencia',
         'num_transacciones', 'abierta_at', 'cerrada_at', 'cerrada_por', 'estado', 'observaciones',
         'entregada_a', 'recibida_de_caja_id',
     ];
@@ -23,6 +23,7 @@ class Caja extends Model
         'total_credito'    => 'decimal:2',
         'total_ventas'     => 'decimal:2',
         'efectivo_contado' => 'decimal:2',
+        'conteo'           => 'array',
         'diferencia'       => 'decimal:2',
         'abierta_at'       => 'datetime',
         'cerrada_at'       => 'datetime',

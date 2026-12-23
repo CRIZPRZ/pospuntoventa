@@ -10,7 +10,7 @@ use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Dinero de la caja de ventas (turno abierto) y de los fondos (caja chica, grande…).
+ * Dinero de la caja principal (turno abierto) y de los fondos (las cajas que crea el negocio).
  *
  * Los saldos se calculan de los movimientos no cancelados. Todo lo que saca dinero
  * bloquea primero la caja/fondo (siempre en el mismo orden) y lee el saldo después:
@@ -68,6 +68,49 @@ class CajaDineroService
         });
     }
 
+    /**
+     * Conteo físico de una caja: queda como movimiento `conteo` y la diferencia ajusta el saldo
+     * (sobra = entra, falta = sale). Si cuadra se guarda con monto 0, para saber quién y cuándo contó.
+     */
+    public function contar(FondoCaja $fondo, float $contado, ?string $nota, User $user): array
+    {
+        return DB::transaction(function () use ($fondo, $contado, $nota, $user) {
+            FondoCaja::whereKey($fondo->id)->lockForUpdate()->first();
+            $esperado   = $this->saldos([$fondo->id])[$fondo->id];
+            $diferencia = round($contado - $esperado, 2);
+            $resultado  = match (true) {
+                $diferencia > 0 => 'Sobraron',
+                $diferencia < 0 => 'Faltaron',
+                default         => 'Cuadró',
+            };
+            $motivo = $resultado . ($diferencia != 0 ? ' $' . number_format(abs($diferencia), 2) : '')
+                . ': se contaron $' . number_format($contado, 2) . ' y debía haber $' . number_format($esperado, 2)
+                . ($nota ? ". $nota" : '');
+
+            MovimientoCaja::create([
+                'sucursal_id' => $fondo->sucursal_id, 'tipo' => 'conteo', 'monto' => abs($diferencia),
+                ($diferencia < 0 ? 'origen_fondo_id' : 'destino_fondo_id') => $fondo->id,
+                'motivo' => $motivo, 'user_id' => $user->id,
+            ]);
+
+            return ['contado' => $contado, 'esperado' => $esperado, 'diferencia' => $diferencia];
+        });
+    }
+
+    /**
+     * Al cerrar: pasa a otra caja parte del efectivo contado. No exige saldo porque el límite es lo
+     * contado (puede sobrar dinero); la diferencia la calcula el cierre. Llamar en una transacción.
+     */
+    public function guardarAlCerrar(Caja $caja, FondoCaja $destino, float $monto, User $user): void
+    {
+        $datos = ['origen_caja_id' => $caja->id, 'destino_fondo_id' => $destino->id];
+        $this->bloquear($datos);
+        MovimientoCaja::create($datos + [
+            'sucursal_id' => $caja->sucursal_id, 'tipo' => 'traspaso', 'monto' => $monto,
+            'motivo' => 'Al cerrar la caja', 'user_id' => $user->id,
+        ]);
+    }
+
     public function cancelar(MovimientoCaja $movimiento, User $user): MovimientoCaja
     {
         return DB::transaction(function () use ($movimiento, $user) {
@@ -84,7 +127,7 @@ class CajaDineroService
 
     private function nombreYSaldoVentas(Caja $caja): array
     {
-        return [Sucursal::find($caja->sucursal_id)?->nombre_caja_ventas ?: 'la caja de ventas', $this->resumenCaja($caja)['efectivo_esperado']];
+        return [Sucursal::find($caja->sucursal_id)?->nombre_caja_ventas ?: 'Caja principal', $this->resumenCaja($caja)['efectivo_esperado']];
     }
 
     private function bloquear(array $mov): void

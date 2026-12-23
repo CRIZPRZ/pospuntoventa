@@ -76,7 +76,12 @@ class Producto extends Model
             if ($model->wasChanged('stock')) {
                 \App\Services\InventarioService::registrarCambio($model, (int) $model->getOriginal('stock'), (int) $model->stock, 'ajuste');
             }
+            // Los demás datos (precio, nombre, categoría…) van al historial de cambios del producto.
+            \App\Services\HistorialProductoService::registrarEdicion($model);
         });
+        static::deleted(fn (self $model) => \App\Services\HistorialProductoService::registrar(
+            $model, [['campo' => 'Producto', 'antes' => null, 'despues' => 'Eliminado']]
+        ));
 
         // El proveedor principal siempre está en producto_proveedor, venga de donde venga el cambio
         // (formulario, importación, ticket…). El anterior se conserva como adicional.
@@ -184,7 +189,15 @@ class Producto extends Model
         if ((int) $this->proveedor_id !== (int) $principalId) {
             $this->update(['proveedor_id' => $principalId]);
         }
+        $antes = $this->proveedores()->pluck('proveedores.nombre', 'proveedores.id')->sort();
         $this->proveedores()->sync(array_map(fn ($costo) => ['ultimo_costo' => $costo], $costos));
+        // Con un solo proveedor ya quedó anotado como cambio del principal.
+        $despues = $this->proveedores()->pluck('proveedores.nombre', 'proveedores.id')->sort();
+        if ($antes->all() !== $despues->all() && max($antes->count(), $despues->count()) > 1) {
+            \App\Services\HistorialProductoService::registrar($this, [[
+                'campo' => 'Proveedores', 'antes' => $antes->implode(', ') ?: null, 'despues' => $despues->implode(', ') ?: null,
+            ]]);
+        }
         $this->reflejarProveedorPrincipal();
     }
 

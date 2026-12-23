@@ -18,6 +18,7 @@ La marca (`marca_id`, 2026-12-18) es el ejemplo de referencia: está implementad
 | Columna en `productos` | migración nueva en `database/migrations/` (ej. `2026_12_18_000001_create_marcas_table.php`) |
 | `$fillable`, `$casts`, relación | `app/Models/Producto.php` |
 | Catálogo (si es entidad) | modelo `app/Models/Marca.php` / `Categoria.php` (scope por tenant + `sucursal_id` en `creating`) |
+| Historial de cambios (quién y de cuánto a cuánto) | `HistorialProductoService::CAMPOS` |
 | Relaciones cargadas en respuestas | `ProductoController::RELACIONES` (lo usan index, show, store, update) |
 
 ## 2. Altas y ediciones de producto (backend)

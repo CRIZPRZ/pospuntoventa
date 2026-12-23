@@ -54,12 +54,12 @@ class CajaChicaGrandeTest extends TestCase
     /** @return array{0:int,1:int} ids de chica y grande */
     private function activar(float $chica = 500, float $grande = 0): array
     {
-        $r = $this->como($this->admin)->postJson('/api/caja/fondos/activar', ['activo' => true, 'fondos' => [
-            ['nombre' => 'Caja chica', 'saldo_inicial' => $chica],
-            ['nombre' => 'Caja grande', 'saldo_inicial' => $grande, 'solo_admin' => true],
-        ]])->assertOk();
+        $this->como($this->admin);
 
-        return array_column($r->json('fondos'), 'id');
+        return [
+            $this->postJson('/api/caja/fondos', ['nombre' => 'Caja chica', 'saldo_inicial' => $chica])->assertCreated()->json('id'),
+            $this->postJson('/api/caja/fondos', ['nombre' => 'Caja grande', 'saldo_inicial' => $grande, 'solo_admin' => true])->assertCreated()->json('id'),
+        ];
     }
 
     private function turno(User $user, float $fondo = 1000, float $ventas = 3000): Caja
@@ -80,9 +80,9 @@ class CajaChicaGrandeTest extends TestCase
         return (float) collect($this->como($this->admin)->getJson('/api/caja/fondos')->json('fondos'))->firstWhere('id', $id)['saldo'];
     }
 
-    public function test_apagado_por_defecto(): void
+    public function test_al_inicio_solo_existe_la_principal(): void
     {
-        $this->como($this->admin)->getJson('/api/caja/fondos')->assertOk()->assertJson(['activo' => false, 'fondos' => []]);
+        $this->como($this->admin)->getJson('/api/caja/fondos')->assertOk()->assertJson(['activo' => false, 'nombre_ventas' => 'Caja principal', 'fondos' => []]);
         $this->mover('entrada', null, 'ventas', 10)->assertStatus(422);
     }
 
@@ -147,43 +147,99 @@ class CajaChicaGrandeTest extends TestCase
         $this->assertCount(1, $this->getJson('/api/caja/movimientos')->json('data')); // solo el inicial de la chica
         $this->postJson('/api/caja/fondos', ['nombre' => 'Banco'])->assertStatus(403);
         $this->putJson("/api/caja/fondos/$grande", ['solo_admin' => false])->assertStatus(403);
-        $this->postJson('/api/caja/fondos/activar', ['activo' => false])->assertStatus(403);
+        $this->putJson('/api/caja/fondos/principal', ['nombre' => 'X'])->assertStatus(403);
+        $this->deleteJson("/api/caja/fondos/$chica")->assertStatus(403);
         $this->postJson('/api/caja/movimientos/1/cancelar')->assertStatus(403);
     }
 
-    public function test_desactivar_exige_saldo_cero_y_nombre_no_se_repite(): void
+    public function test_eliminar_exige_saldo_cero_y_conserva_el_historial(): void
     {
         [$chica, $grande] = $this->activar(500);
-        $this->putJson("/api/caja/fondos/$chica", ['activo' => false])->assertStatus(422);
-        $this->putJson("/api/caja/fondos/$grande", ['activo' => false])->assertOk();
-        $this->mover('traspaso', $chica, $grande, 10)->assertStatus(422);
+        $this->deleteJson("/api/caja/fondos/$chica")->assertStatus(422);
         $this->postJson('/api/caja/fondos', ['nombre' => 'Caja chica'])->assertStatus(422);
-        $this->postJson('/api/caja/fondos', ['nombre' => 'Banco', 'saldo_inicial' => 50])->assertCreated();
 
-        // Apagar y prender no duplica ni pierde nada.
-        $this->postJson('/api/caja/fondos/activar', ['activo' => false])->assertOk();
-        $this->activar(999);
-        $this->assertEquals(500, $this->saldo($chica));
+        // Con movimientos: deja de verse, pero su historial sigue y no se le puede regresar dinero.
+        $mov = $this->mover('traspaso', $chica, $grande, 500)->assertCreated()->json('id');
+        $this->deleteJson("/api/caja/fondos/$chica")->assertOk();
+        $this->getJson('/api/caja/fondos')->assertJsonCount(1, 'fondos');
+        $this->getJson('/api/caja/movimientos')->assertJsonFragment(['origen' => 'Caja chica', 'destino' => 'Caja grande']);
+        $this->postJson("/api/caja/movimientos/$mov/cancelar")->assertStatus(422);
+        $this->mover('traspaso', $grande, $chica, 10)->assertStatus(422);
+
+        // El nombre queda libre, y una caja sin movimientos se borra por completo.
+        $nueva = $this->postJson('/api/caja/fondos', ['nombre' => 'Caja chica'])->assertCreated()->json('id');
+        $this->deleteJson("/api/caja/fondos/$nueva")->assertOk();
+        $this->assertDatabaseMissing('fondos_caja', ['id' => $nueva]);
     }
 
-    public function test_la_caja_de_ventas_puede_ser_la_chica(): void
+    public function test_conteo_ajusta_el_saldo_y_queda_registrado(): void
     {
-        $r = $this->como($this->admin)->postJson('/api/caja/fondos/activar', ['activo' => true, 'nombre_ventas' => 'Caja chica', 'fondos' => [
-            ['nombre' => 'Caja grande', 'solo_admin' => true],
-        ]])->assertOk()->assertJson(['nombre_ventas' => 'Caja chica'])->assertJsonCount(1, 'fondos');
-        $grande = $r->json('fondos.0.id');
+        [$chica, $grande] = $this->activar(500, 9000);
+        $this->como($this->cajero)->postJson("/api/caja/fondos/$grande/conteo", ['contado' => 1])->assertStatus(403);
+        $this->postJson("/api/caja/fondos/$chica/conteo", ['contado' => 480, 'nota' => 'Faltó cambio'])
+            ->assertOk()->assertJson(['esperado' => 500, 'diferencia' => -20]);
+        $this->assertEquals(480, $this->saldo($chica));
+
+        $this->postJson("/api/caja/fondos/$chica/conteo", ['contado' => 480])->assertOk()->assertJson(['diferencia' => 0]);
+        $this->postJson("/api/caja/fondos/$chica/conteo", ['contado' => 485.5])->assertOk()->assertJson(['diferencia' => 5.5]);
+        $this->assertEquals(485.5, $this->saldo($chica));
+        $this->assertSame(3, MovimientoCaja::query()->where('tipo', 'conteo')->count());
+
+        // Cancelar el conteo regresa el saldo a como estaba.
+        $faltante = MovimientoCaja::query()->where('tipo', 'conteo')->where('monto', 20)->first();
+        $this->assertStringContainsString('Faltaron $20.00: se contaron $480.00 y debía haber $500.00. Faltó cambio', $faltante->motivo);
+        $this->postJson("/api/caja/movimientos/{$faltante->id}/cancelar")->assertOk();
+        $this->assertEquals(505.5, $this->saldo($chica));
+    }
+
+    public function test_al_cerrar_deja_el_fondo_y_pasa_el_resto_a_otra_caja(): void
+    {
+        [, $grande] = $this->activar();
+        $this->turno($this->cajero, 400, 600);
+        $this->como($this->cajero);
+        $this->postJson('/api/caja/cerrar', ['efectivo_contado' => 1000, 'guardar' => ['fondo_id' => $grande, 'monto' => 1001]])->assertStatus(422);
+        $this->postJson('/api/caja/cerrar', ['efectivo_contado' => 1000, 'guardar' => ['fondo_id' => 999999, 'monto' => 600]])->assertStatus(422);
+        $r = $this->postJson('/api/caja/cerrar', [
+            'efectivo_contado' => 1000, 'guardar' => ['fondo_id' => $grande, 'monto' => 600],
+            'conteo' => [['valor' => 0.5, 'cantidad' => 0], ['valor' => 100, 'cantidad' => 5], ['valor' => 500, 'cantidad' => 1]],
+        ])->assertOk();
+        $turno = $r->json('id');
+        $this->assertEquals(400, $r->json('efectivo_contado'));
+        $this->assertEquals(0, $r->json('diferencia'));
+        $this->assertEquals(600, $this->saldo($grande));
+
+        // El detalle muestra lo contado antes de pasar los $600, pieza por pieza.
+        $d = $this->como($this->cajero)->getJson("/api/caja/cortes/{$turno}")->assertOk();
+        $d->assertJson([
+            'fondo_inicial' => 400, 'ventas_efectivo' => 600, 'salidas' => 0, 'cambios_despues' => 0,
+            'esperado' => 1000, 'contado' => 1000, 'diferencia' => 0, 'guardado' => 600, 'se_quedo' => 400,
+            'piezas' => [['valor' => 500, 'cantidad' => 1], ['valor' => 100, 'cantidad' => 5]],
+        ]);
+        $this->assertCount(2, $d->json('piezas'));
+
+        // Sobraron $10 y se guarda todo: pasa completo y el sobrante queda como diferencia.
+        $this->turno($this->cajero, 400, 600);
+        $r = $this->como($this->cajero)->postJson('/api/caja/cerrar', ['efectivo_contado' => 1010, 'guardar' => ['fondo_id' => $grande, 'monto' => 1010]])->assertOk();
+        $this->assertEquals(10, $r->json('diferencia'));
+        $this->assertEquals(1610, $this->saldo($grande));
+    }
+
+    public function test_la_principal_se_renombra_y_mueve_dinero(): void
+    {
+        $this->como($this->admin)->putJson('/api/caja/fondos/principal', ['nombre' => 'Mostrador'])->assertOk()->assertJson(['nombre_ventas' => 'Mostrador']);
+        $banco = $this->postJson('/api/caja/fondos', ['nombre' => 'Banco', 'solo_admin' => true])->assertCreated()->json('id');
         $this->turno($this->admin);
 
-        $this->mover('traspaso', 'ventas', $grande, 2500)->assertCreated();
+        $this->mover('traspaso', 'ventas', $banco, 2500)->assertCreated();
         $this->mover('gasto', 'ventas', null, 200, 'Bolsas')->assertCreated();
-        $this->getJson('/api/caja/movimientos')->assertJsonFragment(['origen' => 'Caja chica', 'destino' => 'Caja grande']);
+        $this->getJson('/api/caja/movimientos')->assertJsonFragment(['origen' => 'Mostrador', 'destino' => 'Banco']);
         $this->getJson('/api/caja/actual')->assertJson(['efectivo_esperado' => 1300]);
-        $this->assertStringContainsString('Caja chica hay $1,300.00', $this->mover('gasto', 'ventas', null, 1301)->assertStatus(422)->json('message'));
+        $this->assertStringContainsString('Mostrador hay $1,300.00', $this->mover('gasto', 'ventas', null, 1301)->assertStatus(422)->json('message'));
 
-        // No puede haber dos "Caja chica", y el nombre rechazado no se guarda.
-        $this->postJson('/api/caja/fondos', ['nombre' => 'caja chica'])->assertStatus(422);
-        $this->postJson('/api/caja/fondos/activar', ['activo' => true, 'nombre_ventas' => 'Caja grande'])->assertStatus(422);
-        $this->getJson('/api/caja/fondos')->assertJson(['nombre_ventas' => 'Caja chica'])->assertJsonCount(1, 'fondos');
+        // Dos cajas no se pueden llamar igual, y el nombre rechazado no se guarda.
+        $this->postJson('/api/caja/fondos', ['nombre' => 'mostrador'])->assertStatus(422);
+        $this->putJson('/api/caja/fondos/principal', ['nombre' => 'Banco'])->assertStatus(422);
+        $this->getJson('/api/caja/fondos')->assertJson(['nombre_ventas' => 'Mostrador'])->assertJsonCount(1, 'fondos');
     }
 
     public function test_otro_negocio_no_puede_usar_mis_cajas(): void
@@ -191,9 +247,10 @@ class CajaChicaGrandeTest extends TestCase
         [$chica] = $this->activar(500);
         $mov = MovimientoCaja::query()->value('id');
         [$otro] = $this->negocio('dos');
-        $this->como($otro)->postJson('/api/caja/fondos/activar', ['activo' => true])->assertOk()->assertJson(['fondos' => []]);
+        $this->como($otro)->getJson('/api/caja/fondos')->assertOk()->assertJson(['fondos' => []]);
         $this->mover('gasto', $chica, null, 10)->assertStatus(422);
         $this->putJson("/api/caja/fondos/$chica", ['nombre' => 'X'])->assertNotFound();
+        $this->deleteJson("/api/caja/fondos/$chica")->assertNotFound();
         $this->postJson("/api/caja/movimientos/$mov/cancelar")->assertNotFound();
         $this->assertSame([], $this->getJson('/api/caja/movimientos')->json('data'));
     }

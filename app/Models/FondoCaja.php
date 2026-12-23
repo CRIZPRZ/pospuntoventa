@@ -5,7 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
-/** Caja chica, caja grande, etc. El saldo no se guarda: sale de sus movimientos (CajaDineroService). */
+/** Caja que crea el negocio, además de la principal. `activo` false = eliminada, con historial. El saldo no se guarda: sale de sus movimientos (CajaDineroService). */
 class FondoCaja extends Model
 {
     protected $table = 'fondos_caja';

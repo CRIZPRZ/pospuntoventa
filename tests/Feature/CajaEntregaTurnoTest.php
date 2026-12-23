@@ -44,7 +44,7 @@ class CajaEntregaTurnoTest extends TestCase
             ->assertJsonPath('data.0.tiene_caja_abierta', false)
             ->assertJsonCount(1, 'data');
 
-        $r = $this->postJson('/api/caja/entregar', ['efectivo_contado' => 1250, 'recibe_user_id' => $this->fati->id])->assertOk();
+        $r = $this->postJson('/api/caja/entregar', ['efectivo_contado' => 1250, 'recibe_user_id' => $this->fati->id, 'conteo' => [['valor' => 50, 'cantidad' => 25]]])->assertOk();
 
         $cerrada = Caja::query()->find($r->json('cerrada.id'));
         $this->assertSame('cerrada', $cerrada->estado);
@@ -61,6 +61,11 @@ class CajaEntregaTurnoTest extends TestCase
         // Fátima ya la ve como su caja abierta.
         $this->actingAs($this->fati, 'sanctum')->getJson('/api/caja/actual')->assertOk()->assertJsonPath('id', $nueva->id);
         $this->getJson('/api/caja/cortes')->assertOk();
+
+        // El detalle del turno solo lo ve quien lo abrió (o el admin).
+        $this->getJson("/api/caja/cortes/{$cerrada->id}")->assertNotFound();
+        $this->actingAs($this->abi, 'sanctum')->getJson("/api/caja/cortes/{$cerrada->id}")->assertOk()
+            ->assertJson(['esperado' => 1000, 'contado' => 1250, 'diferencia' => 250, 'entregada_a' => 'Fátima', 'piezas' => [['valor' => 50, 'cantidad' => 25]]]);
     }
 
     public function test_no_entrega_si_quien_recibe_ya_tiene_caja_abierta_y_no_cambia_nada(): void

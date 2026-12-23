@@ -118,6 +118,55 @@ class KardexInventarioTest extends TestCase
         $this->assertSame('Merma: 3 rotos', $m->nota);
     }
 
+    public function test_historial_guarda_que_dato_cambio_y_quien(): void
+    {
+        foreach (['gestionar productos', 'ver inventario'] as $permiso) {
+            Permission::findOrCreate($permiso, 'web');
+            $this->user->givePermissionTo($permiso);
+        }
+        Sanctum::actingAs($this->user);
+        $url = "/api/productos/{$this->a->id}";
+        $cambios = fn () => $this->getJson("/api/inventario/productos/{$this->a->id}/cambios")->assertOk();
+
+        // Cambiar existencias sin motivo no se permite; guardar lo mismo no anota nada.
+        $this->putJson($url, ['nombre' => 'Labial', 'precio' => 40, 'stock' => 7])->assertStatus(422)->assertJsonValidationErrors('motivo_stock');
+        $this->putJson($url, ['nombre' => 'Labial', 'precio' => 40, 'precio_compra' => '20.00', 'precio_mayoreo' => 0, 'stock_minimo' => 0, 'stock' => 10])->assertOk();
+        $cambios()->assertJsonCount(0, 'data');
+
+        // Sin mandar `stock` la existencia se conserva.
+        $this->putJson($url, ['nombre' => 'Labial mate', 'precio' => 45.5, 'precio_compra' => 20, 'categoria' => 'Labios'])->assertOk()->assertJsonPath('stock', 10);
+        $cambios()->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.user.name', 'Ana')
+            ->assertJsonPath('data.0.origen', 'Edición de producto')
+            ->assertJsonPath('data.0.movimiento_id', null)
+            ->assertJsonPath('data.0.cambios', [
+                ['campo' => 'Nombre', 'antes' => 'Labial', 'despues' => 'Labial mate'],
+                ['campo' => 'Precio de venta', 'antes' => '$40.00', 'despues' => '$45.50'],
+                ['campo' => 'Categoría', 'antes' => null, 'despues' => 'Labios'],
+            ]);
+
+        // Existencia y precio en el mismo guardado: el movimiento del kardex trae el otro cambio.
+        $this->putJson($url, ['nombre' => 'Labial mate', 'precio' => 50, 'stock' => 8, 'motivo_stock' => 'Merma'])->assertOk();
+        $this->getJson("/api/inventario/movimientos?producto_id={$this->a->id}")->assertOk()
+            ->assertJsonPath('data.0.nota', 'Merma')
+            ->assertJsonPath('data.0.cambios.0.cambios.0.campo', 'Precio de venta')
+            ->assertJsonPath('data.0.cambios.0.cambios.0.despues', '$50.00');
+
+        // Surtir con costo nuevo también lo liga a la entrada.
+        app(\App\Services\InventarioService::class)->registrarEntrada([['producto_id' => $this->a->id, 'cantidad' => 5, 'costo_unitario' => 22]], null, null, true, $this->user->id);
+        $this->assertSame([['campo' => 'Precio de compra', 'antes' => '$20.00', 'despues' => '$22.00']], $this->movs($this->a)->last()->cambios()->first()->cambios);
+
+        // Eliminarlo queda anotado y el historial se sigue viendo; otro negocio no lo ve.
+        $this->deleteJson($url)->assertOk();
+        $cambios()->assertJsonPath('data.0.cambios.0.despues', 'Eliminado');
+        $otra = Empresa::query()->create(['nombre' => 'Otra', 'slug' => 'otra-kardex', 'email' => 'otra-kardex@example.test', 'plan_estado' => 'trial', 'plan_vigente_hasta' => now()->addDays(10)]);
+        $ajeno = User::query()->create(['name' => 'Ajeno', 'email' => 'ajeno-k@example.test', 'password' => 'secret123', 'empresa_id' => $otra->id]);
+        $ajeno->givePermissionTo('ver inventario');
+        app()->instance('tenant_id', $otra->id);
+        Sanctum::actingAs($ajeno);
+        $this->getJson("/api/inventario/productos/{$this->a->id}/cambios")->assertNotFound();
+    }
+
     public function test_entrada_de_mercancia_surte_varios_productos_de_un_jalon(): void
     {
         Permission::findOrCreate('registrar entradas', 'web');

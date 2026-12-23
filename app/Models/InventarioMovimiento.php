@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
  * Renglón del kardex. Append-only: nunca se edita ni se borra; lo escribe
@@ -47,6 +48,12 @@ class InventarioMovimiento extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    /** Otros datos del producto que cambiaron en el mismo guardado (precio, costo…). */
+    public function cambios(): HasMany
+    {
+        return $this->hasMany(ProductoCambio::class, 'movimiento_id');
     }
 
     public function entrada(): BelongsTo

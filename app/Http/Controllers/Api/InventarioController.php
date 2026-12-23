@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Models\EntradaMercancia;
 use App\Models\InventarioMovimiento;
 use App\Models\Producto;
+use App\Models\ProductoCambio;
 use App\Models\Proveedor;
 use App\Services\InventarioService;
 use App\Services\MercadoLibreService;
@@ -47,7 +48,7 @@ class InventarioController extends Controller
 
         $sucursalId = $this->sucursalId();
 
-        $query = InventarioMovimiento::with(['producto:id,nombre,codigo_barras,categoria_id,marca_id', 'user:id,name'])
+        $query = InventarioMovimiento::with(['producto:id,nombre,codigo_barras,categoria_id,marca_id', 'user:id,name', 'cambios:id,movimiento_id,cambios'])
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
             ->when($request->filled('producto_id'), fn ($q) => $q->where('producto_id', $request->integer('producto_id')))
             ->when($request->filled('tipo'), fn ($q) => $q->where('tipo', $request->tipo))
@@ -124,7 +125,7 @@ class InventarioController extends Controller
      */
     public function kardexProducto(Request $request, Producto $producto)
     {
-        $movs = InventarioMovimiento::with('user:id,name')
+        $movs = InventarioMovimiento::with(['user:id,name', 'cambios:id,movimiento_id,cambios'])
             ->where('producto_id', $producto->id)
             ->orderByDesc('created_at')->orderByDesc('id')
             ->paginate($request->integer('per_page', 50));
@@ -142,6 +143,18 @@ class InventarioController extends Controller
             ],
             'movimientos' => $movs,
         ]);
+    }
+
+    /** GET /api/inventario/productos/{producto}/cambios — quién cambió qué dato (también de productos eliminados). */
+    public function cambiosProducto(Request $request, int $producto)
+    {
+        $producto = Producto::withTrashed()->findOrFail($producto);
+
+        return response()->json(
+            ProductoCambio::with('user:id,name')->where('producto_id', $producto->id)
+                ->orderByDesc('created_at')->orderByDesc('id')
+                ->paginate(min(100, $request->integer('per_page', 25)))
+        );
     }
 
     /** GET /api/inventario/entradas */

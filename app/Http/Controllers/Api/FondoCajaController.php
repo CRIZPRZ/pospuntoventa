@@ -15,7 +15,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 /**
- * Caja chica y grande. Crear/editar cajas y cancelar movimientos: solo admin.
+ * Cajas del negocio: la principal (con la que se vende, siempre existe) y las que cree el
+ * administrador. Crear/editar/eliminar cajas y cancelar movimientos: solo admin.
  * En las cajas `solo_admin` los demás pueden meter dinero, pero no ver el saldo ni sacarlo.
  */
 class FondoCajaController extends Controller
@@ -27,13 +28,12 @@ class FondoCajaController extends Controller
     public function index(Request $request)
     {
         $esAdmin = $this->esAdmin($request->user());
-        $activo  = (bool) $this->sucursal()?->usa_fondos;
-        $fondos  = $activo || $esAdmin ? $this->fondos()->orderBy('id')->get() : collect();
+        $fondos  = $this->fondos()->where('activo', true)->orderBy('id')->get();
         $saldos  = $this->dinero->saldos($fondos->pluck('id')->all());
         $caja    = $this->dinero->cajaAbierta($request->user(), $this->sucursalId());
 
         return response()->json([
-            'activo' => $activo,
+            'activo' => $fondos->isNotEmpty(), // hay cajas además de la principal
             'nombre_ventas' => $this->nombreVentas(),
             'ventas' => $caja ? ['caja_id' => $caja->id, 'saldo' => $this->dinero->resumenCaja($caja)['efectivo_esperado']] : null,
             'fondos' => $fondos->map(fn ($f) => [
@@ -47,33 +47,16 @@ class FondoCajaController extends Controller
         ]);
     }
 
-    /** Prender/apagar. La primera vez crea las cajas que se manden (chica y grande). */
-    public function activar(Request $request)
+    /** La caja principal (con la que se vende) siempre existe: solo se le cambia el nombre. */
+    public function renombrarPrincipal(Request $request)
     {
         $this->soloAdmin($request);
-        $data = $request->validate([
-            'activo'                 => ['required', 'boolean'],
-            'nombre_ventas'          => ['sometimes', 'nullable', 'string', 'max:60'],
-            'fondos'                 => ['sometimes', 'array', 'max:10'],
-            'fondos.*.nombre'        => ['required', 'string', 'max:60'],
-            'fondos.*.solo_admin'    => ['sometimes', 'boolean'],
-            'fondos.*.saldo_inicial' => ['nullable', 'numeric', 'min:0', 'max:99999999'],
-        ]);
+        $data = $request->validate(['nombre' => ['required', 'string', 'max:60']]);
         $sucursal = $this->sucursal();
         abort_unless($sucursal, 422, 'Elige una sucursal.');
 
-        DB::transaction(function () use ($data, $sucursal, $request) {
-            Sucursal::whereKey($sucursal->id)->lockForUpdate()->first();
-            if ($data['activo'] && ! $this->fondos()->exists()) {
-                foreach ($data['fondos'] ?? [] as $fondo) {
-                    $this->crear($fondo, $request->user());
-                }
-            }
-            $cambios = ['usa_fondos' => $data['activo']];
-            if (array_key_exists('nombre_ventas', $data)) {
-                $cambios['nombre_caja_ventas'] = trim((string) $data['nombre_ventas']) ?: null;
-            }
-            Sucursal::whereKey($sucursal->id)->update($cambios);
+        DB::transaction(function () use ($data, $sucursal) {
+            Sucursal::whereKey($sucursal->id)->update(['nombre_caja_ventas' => trim($data['nombre'])]);
             $this->exigirNombresDistintos();
         });
 
@@ -104,20 +87,45 @@ class FondoCajaController extends Controller
         $data = $request->validate([
             'nombre'     => ['sometimes', 'string', 'max:60', $this->nombreUnico()->ignore($fondo)],
             'solo_admin' => ['sometimes', 'boolean'],
-            'activo'     => ['sometimes', 'boolean'],
         ], ['nombre.unique' => 'Ya tienes una caja con ese nombre.']);
 
         return DB::transaction(function () use ($data, $fondo) {
-            $modelo = $this->fondos()->lockForUpdate()->findOrFail($fondo);
-            if (! ($data['activo'] ?? true)) {
-                $saldo = $this->dinero->saldos([$fondo])[$fondo];
-                abort_if($saldo != 0, 422, "{$modelo->nombre} tiene $" . number_format($saldo, 2) . '. Pasa ese dinero a otra caja antes de desactivarla.');
-            }
+            $modelo = $this->fondos()->where('activo', true)->lockForUpdate()->findOrFail($fondo);
             $modelo->update($data);
             $this->exigirNombresDistintos();
 
             return response()->json($modelo);
         });
+    }
+
+    /** Sin movimientos se borra; con movimientos solo deja de verse, para no perder el historial. */
+    public function destroy(Request $request, int $fondo)
+    {
+        $this->soloAdmin($request);
+
+        return DB::transaction(function () use ($fondo) {
+            $modelo = $this->fondos()->where('activo', true)->lockForUpdate()->findOrFail($fondo);
+            $saldo = $this->dinero->saldos([$fondo])[$fondo];
+            abort_if($saldo != 0, 422, "{$modelo->nombre} tiene $" . number_format($saldo, 2) . '. Pasa ese dinero a otra caja antes de eliminarla.');
+
+            $conMovimientos = MovimientoCaja::where(fn ($q) => $q->where('origen_fondo_id', $fondo)->orWhere('destino_fondo_id', $fondo))->exists();
+            $conMovimientos ? $modelo->update(['activo' => false]) : $modelo->delete();
+
+            return response()->json(['message' => 'Caja eliminada']);
+        });
+    }
+
+    /** Conteo físico de una caja (la principal se cuenta al cerrarla o entregarla). */
+    public function contar(Request $request, int $fondo)
+    {
+        $data = $request->validate([
+            'contado' => ['required', 'numeric', 'min:0', 'max:99999999'],
+            'nota'    => ['nullable', 'string', 'max:120'],
+        ]);
+        $modelo = $this->fondos()->where('activo', true)->findOrFail($fondo);
+        abort_if($modelo->solo_admin && ! $this->esAdmin($request->user()), 403, "Solo el administrador puede contar {$modelo->nombre}.");
+
+        return response()->json($this->dinero->contar($modelo, round((float) $data['contado'], 2), $data['nota'] ?? null, $request->user()));
     }
 
     public function movimientos(Request $request)
@@ -171,7 +179,7 @@ class FondoCajaController extends Controller
             'monto'   => ['required', 'numeric', 'min:0.01', 'max:99999999'],
             'motivo'  => ['required_unless:tipo,traspaso', 'nullable', 'string', 'max:255'],
         ], ['motivo.required_unless' => 'Escribe el motivo.']);
-        abort_unless($this->sucursal()?->usa_fondos, 422, 'La caja chica y grande no está activada en esta sucursal.');
+        abort_unless($this->fondos()->where('activo', true)->exists(), 422, 'Crea otra caja en Configuración → Cajas para mover dinero.');
 
         $origen  = $data['tipo'] === 'entrada' ? [] : $this->lado('origen', $data['origen'], $request->user());
         $destino = $data['tipo'] === 'gasto' ? [] : $this->lado('destino', $data['destino'], $request->user());
@@ -191,6 +199,11 @@ class FondoCajaController extends Controller
     {
         $this->soloAdmin($request);
         $mov = $this->applySucursalScope(MovimientoCaja::query())->findOrFail($movimiento);
+        abort_if(
+            $mov->origen_fondo_id && FondoCaja::whereKey($mov->origen_fondo_id)->where('activo', false)->exists(),
+            422,
+            'La caja de donde salió ese dinero ya se eliminó.'
+        );
         $this->dinero->cancelar($mov, $request->user());
 
         return response()->json(['message' => 'Movimiento cancelado']);
@@ -201,7 +214,7 @@ class FondoCajaController extends Controller
     {
         if ($valor === 'ventas') {
             $caja = $this->dinero->cajaAbierta($user, $this->sucursalId());
-            abort_unless($caja, 422, 'Abre la caja de ventas para mover su dinero.');
+            abort_unless($caja, 422, "Abre {$this->nombreVentas()} para mover su dinero.");
 
             return ["{$lado}_caja_id" => $caja->id];
         }
@@ -232,7 +245,7 @@ class FondoCajaController extends Controller
 
     private function nombreVentas(): string
     {
-        return $this->sucursal()?->nombre_caja_ventas ?: 'Caja de ventas';
+        return $this->sucursal()?->nombre_caja_ventas ?: 'Caja principal';
     }
 
     /** Dentro de la transacción: si dos cajas en uso se llaman igual, se deshace el cambio. */
@@ -242,13 +255,13 @@ class FondoCajaController extends Controller
         abort_if(
             $this->fondos()->where('activo', true)->whereRaw('LOWER(nombre) = ?', [mb_strtolower($nombre)])->exists(),
             422,
-            "Ya hay una caja llamada {$nombre}. Usa otro nombre o desactiva esa caja."
+            "Ya hay una caja llamada {$nombre}. Usa otro nombre."
         );
     }
 
     private function nombreUnico()
     {
-        return Rule::unique('fondos_caja', 'nombre')->where('sucursal_id', $this->sucursalId());
+        return Rule::unique('fondos_caja', 'nombre')->where('sucursal_id', $this->sucursalId())->where('activo', true);
     }
 
     private function fondos()

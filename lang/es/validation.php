@@ -204,6 +204,7 @@ return [
         'categoria' => 'categoría',
         'categoria_id' => 'categoría',
         'marca_id' => 'marca',
+        'motivo_stock' => 'motivo del cambio',
         'lineas.*.nuevo.marca_id' => 'marca',
         'proveedor_id' => 'proveedor',
         'proveedores.*.id' => 'proveedor',

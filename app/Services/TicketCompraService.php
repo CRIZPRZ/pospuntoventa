@@ -256,7 +256,7 @@ class TicketCompraService
                         $producto = Producto::findOrFail($productoId);
                         $producto->fill($cambios);
                         if ($producto->isDirty()) {
-                            $producto->save();
+                            InventarioService::con(['referencia' => 'Ticket del proveedor'], fn () => $producto->save());
                         }
                     }
                 } else {

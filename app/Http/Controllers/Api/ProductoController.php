@@ -142,6 +142,11 @@ class ProductoController extends Controller
         $data = $this->validated($request, $producto);
         $proveedores = self::extraerProveedores($data);
         $motivo = $request->validate(['motivo_stock' => ['nullable', 'string', 'max:255']])['motivo_stock'] ?? null;
+        if (array_key_exists('stock', $data) && (int) $data['stock'] !== (int) $producto->stock && blank($motivo)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'motivo_stock' => "La existencia cambiaría de {$producto->stock} a {$data['stock']}. Escribe el motivo del cambio (ej. conteo físico, merma).",
+            ]);
+        }
         InventarioService::con(
             ['tipo' => 'ajuste', 'referencia' => 'Edición de producto', 'nota' => $motivo],
             fn () => DB::transaction(function () use ($producto, $data, $proveedores) {
@@ -328,7 +333,8 @@ class ProductoController extends Controller
             'precio' => ['required', 'numeric', 'min:0'],
             'precio_mayoreo' => ['nullable', 'numeric', 'min:0'],
             'precio_compra' => ['nullable', 'numeric', 'min:0'],
-            'stock' => ['required', 'integer', 'min:0'],
+            // Al editar solo hace falta si cambia: así no se pisa lo que se vendió con el formulario abierto.
+            'stock' => [$producto ? 'sometimes' : 'required', 'required', 'integer', 'min:0'],
             'stock_minimo' => ['nullable', 'integer', 'min:0'],
             'unidad' => ['nullable', 'string', 'max:50'],
             'imagen' => ['nullable', 'string', 'max:255'],

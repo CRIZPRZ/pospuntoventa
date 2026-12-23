@@ -44,19 +44,30 @@ class InventarioService
     /** @var array<int, array<string, mixed>> */
     private static array $contexto = [];
 
+    /** Último movimiento de cada producto por nivel de contexto: liga los cambios de datos del mismo guardado. */
+    private static array $movimientos = [];
+
     public static function con(array $contexto, callable $fn): mixed
     {
         self::$contexto[] = $contexto;
+        self::$movimientos[] = [];
         try {
             return $fn();
         } finally {
             array_pop(self::$contexto);
+            array_pop(self::$movimientos);
         }
     }
 
-    private static function contextoActual(): array
+    public static function contextoActual(): array
     {
         return self::$contexto ? end(self::$contexto) : [];
+    }
+
+    /** Movimiento de existencia que el producto ya tuvo dentro del con() actual, si lo hubo. */
+    public static function movimientoDelGuardado(Producto $producto): ?int
+    {
+        return self::$movimientos ? (end(self::$movimientos)[$producto->id] ?? null) : null;
     }
 
     /**
@@ -75,7 +86,7 @@ class InventarioService
         $ctx = self::contextoActual();
         $despues = (int) (Producto::withoutGlobalScopes()->withTrashed()->whereKey($producto->id)->value('stock') ?? $despuesMemoria);
 
-        InventarioMovimiento::create([
+        $movimiento = InventarioMovimiento::create([
             'empresa_id'     => $producto->empresa_id,
             'sucursal_id'    => $producto->sucursal_id,
             'producto_id'    => $producto->id,
@@ -90,6 +101,9 @@ class InventarioService
             'venta_id'       => $ctx['venta_id'] ?? null,
             'entrada_id'     => $ctx['entrada_id'] ?? null,
         ]);
+        if (self::$movimientos) {
+            self::$movimientos[array_key_last(self::$movimientos)][$producto->id] = $movimiento->id;
+        }
     }
 
     /**
@@ -130,6 +144,7 @@ class InventarioService
                     ? DB::table('producto_proveedor')->where(['producto_id' => $productoId, 'proveedor_id' => $proveedorId])->value('ultimo_costo')
                     : null) ?? $producto->precio_compra);
 
+                // Todo lo que cambia de este producto por la compra queda ligado a su movimiento.
                 self::con([
                     'tipo'           => 'entrada',
                     'referencia'     => $entrada->folio,
@@ -137,19 +152,21 @@ class InventarioService
                     'costo_unitario' => $costo,
                     'nota'           => $nota,
                     'user_id'        => $userId,
-                ], fn () => $producto->increment('stock', $dato['cantidad']));
+                ], function () use ($producto, $dato, $proveedorId, $actualizarCosto) {
+                    $producto->increment('stock', $dato['cantidad']);
 
-                // Comprarle a un proveedor lo agrega al producto (principal solo si no tenía).
-                if ($proveedorId && $dato['ligar']) {
-                    $producto->ligarProveedor($proveedorId, $dato['costo_unitario']);
-                    if (!$producto->proveedor_id) {
-                        $producto->update(['proveedor_id' => $proveedorId]);
+                    // Comprarle a un proveedor lo agrega al producto (principal solo si no tenía).
+                    if ($proveedorId && $dato['ligar']) {
+                        $producto->ligarProveedor($proveedorId, $dato['costo_unitario']);
+                        if (!$producto->proveedor_id) {
+                            $producto->update(['proveedor_id' => $proveedorId]);
+                        }
                     }
-                }
 
-                if ($actualizarCosto && $dato['costo_unitario'] !== null && (float) $producto->precio_compra !== $dato['costo_unitario']) {
-                    $producto->update(['precio_compra' => $dato['costo_unitario']]);
-                }
+                    if ($actualizarCosto && $dato['costo_unitario'] !== null && (float) $producto->precio_compra !== $dato['costo_unitario']) {
+                        $producto->update(['precio_compra' => $dato['costo_unitario']]);
+                    }
+                });
 
                 $piezas += $dato['cantidad'];
                 $costoTotal += $dato['cantidad'] * $costo;

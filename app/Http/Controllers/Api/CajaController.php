@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\Caja;
+use App\Models\FondoCaja;
 use App\Models\Sucursal;
 use App\Http\Controllers\Controller;
 use App\Services\CajaDineroService;
@@ -13,6 +14,23 @@ use Illuminate\Support\Facades\DB;
 class CajaController extends Controller
 {
     use ScopesBySucursal;
+
+    /** Piezas contadas de cada billete o moneda. Opcional: la app de escritorio anterior no lo manda. */
+    private const REGLAS_CONTEO = [
+        'conteo'            => ['sometimes', 'nullable', 'array', 'max:30'],
+        'conteo.*.valor'    => ['required', 'numeric', 'min:0.01'],
+        'conteo.*.cantidad' => ['required', 'integer', 'min:0', 'max:100000'],
+    ];
+
+    private function conteo(array $data): ?array
+    {
+        $piezas = collect($data['conteo'] ?? [])
+            ->filter(fn ($p) => (int) $p['cantidad'] > 0)
+            ->map(fn ($p) => ['valor' => (float) $p['valor'], 'cantidad' => (int) $p['cantidad']])
+            ->sortByDesc('valor')->values()->all();
+
+        return $piezas ? ['piezas' => $piezas] : null;
+    }
 
     private function modoCaja(): string
     {
@@ -104,16 +122,37 @@ class CajaController extends Controller
             'efectivo_contado' => ['required', 'numeric', 'min:0'],
             'notas'            => ['nullable', 'string'],
             'observaciones'    => ['nullable', 'string'],
-        ]);
+            // Parte de lo contado que se pasa a otra caja en el mismo cierre.
+            'guardar'          => ['sometimes', 'nullable', 'array'],
+            'guardar.fondo_id' => ['required_with:guardar', 'integer'],
+            'guardar.monto'    => ['required_with:guardar', 'numeric', 'min:0.01', 'lte:efectivo_contado'],
+        ] + self::REGLAS_CONTEO, ['guardar.monto.lte' => 'No puedes pasar más de lo que contaste.']);
 
         $caja = $this->cajaParaCerrar($request);
         if (! $caja) {
             return response()->json(['message' => 'No hay caja abierta para cerrar'], 404);
         }
 
-        $caja = DB::transaction(fn () => $this->cerrarCaja(
-            $caja, (float) $data['efectivo_contado'], $data['observaciones'] ?? $data['notas'] ?? null, $request->user()->id
-        ));
+        $destino = null;
+        if (! empty($data['guardar'])) {
+            $destino = FondoCaja::where('sucursal_id', $caja->sucursal_id)->where('activo', true)->find($data['guardar']['fondo_id']);
+            abort_unless($destino, 422, 'Esa caja ya no está disponible.');
+        }
+
+        $caja = DB::transaction(function () use ($caja, $data, $destino, $request) {
+            $contado = (float) $data['efectivo_contado'];
+            $nota    = $data['observaciones'] ?? $data['notas'] ?? null;
+            $conteo  = $this->conteo($data);
+            if ($destino) {
+                $monto = round((float) $data['guardar']['monto'], 2);
+                app(CajaDineroService::class)->guardarAlCerrar($caja, $destino, $monto, $request->user());
+                $nota = collect([$nota, 'Se contaron $' . number_format($contado, 2, '.', '') . ' y se pasaron $' . number_format($monto, 2, '.', '') . " a {$destino->nombre}"])->filter()->implode("\n");
+                $contado = round($contado - $monto, 2); // lo que se queda en la caja
+                $conteo  = ($conteo ?? []) + ['guardado' => $monto, 'guardado_en' => $destino->nombre];
+            }
+
+            return $this->cerrarCaja($caja, $contado, $nota, $request->user()->id, conteo: $conteo);
+        });
 
         return response()->json($caja);
     }
@@ -155,7 +194,7 @@ class CajaController extends Controller
             'efectivo_entregado' => ['nullable', 'numeric', 'min:0'],
             'recibe_user_id'   => ['required', 'integer'],
             'notas'            => ['nullable', 'string'],
-        ], [
+        ] + self::REGLAS_CONTEO, [
             'recibe_user_id.required' => 'Elige a quién le entregas la caja.',
         ]);
 
@@ -182,7 +221,7 @@ class CajaController extends Controller
 
             $contado = (float) $data['efectivo_contado'];
             $fondo   = (float) ($data['efectivo_entregado'] ?? $contado);
-            $cerrada = $this->cerrarCaja($caja, $contado, $data['notas'] ?? null, $yo->id, $recibe->id);
+            $cerrada = $this->cerrarCaja($caja, $contado, $data['notas'] ?? null, $yo->id, $recibe->id, $this->conteo($data));
 
             $nueva = Caja::create([
                 'user_id'             => $recibe->id,
@@ -218,7 +257,7 @@ class CajaController extends Controller
     }
 
     /** Cierra con el conteo. Llamar dentro de una transacción. */
-    private function cerrarCaja(Caja $caja, float $efectivoContado, ?string $nota, int $userId, ?int $entregadaA = null): Caja
+    private function cerrarCaja(Caja $caja, float $efectivoContado, ?string $nota, int $userId, ?int $entregadaA = null, ?array $conteo = null): Caja
     {
         // Bloqueada: un retiro o una venta simultánea no puede quedar fuera del cierre.
         $caja = Caja::lockForUpdate()->findOrFail($caja->id);
@@ -236,6 +275,7 @@ class CajaController extends Controller
             'entregada_a'      => $entregadaA,
             'estado'           => 'cerrada',
             'efectivo_contado' => $efectivoContado,
+            'conteo'           => $conteo,
             'diferencia'       => round($efectivoContado - $esperado, 2),
             'observaciones'    => $observaciones,
         ]);
@@ -264,8 +304,48 @@ class CajaController extends Controller
         return response()->json($cortes);
     }
 
-    public function corte(Caja $caja)
+    /** Detalle de un turno: cómo se contó y de dónde sale lo que debía haber. */
+    public function corte(Request $request, Caja $caja)
     {
-        return response()->json($caja->load(['user', 'cerradaPor', 'ventas.items', 'ventas.pagos']));
+        // Mismo alcance que cortes(): la sucursal activa y, si no es admin, solo las suyas.
+        $visible = $this->applySucursalScope(Caja::whereKey($caja->id));
+        if (! $request->user()->hasRole('admin')) {
+            $visible->where('user_id', $request->user()->id);
+        }
+        abort_unless($visible->exists(), 404, 'No se encontró ese turno.');
+
+        $caja->load(['user:id,name', 'cerradaPor:id,name', 'entregadaA:id,name']);
+        $resumen  = app(CajaDineroService::class)->resumenCaja($caja);
+        $guardado = (float) ($caja->conteo['guardado'] ?? 0);
+        $abierta  = $caja->estado === 'abierta';
+        // Ya cerrada, lo esperado es lo que se calculó al cerrar. Lo que se pasó a otra caja
+        // en el cierre se contó antes de salir: se suma de los dos lados.
+        $esperado = $abierta || $caja->diferencia === null
+            ? $resumen['efectivo_esperado']
+            : (float) $caja->efectivo_contado - (float) $caja->diferencia;
+
+        return response()->json([
+            'id'               => $caja->id,
+            'estado'           => $caja->estado,
+            'abierta_at'       => $caja->abierta_at,
+            'cerrada_at'       => $caja->cerrada_at,
+            'abierta_por'      => $caja->user?->name,
+            'cerrada_por'      => $caja->cerradaPor?->name,
+            'entregada_a'      => $caja->entregadaA?->name,
+            'fondo_inicial'    => (float) $caja->fondo_inicial,
+            'ventas_efectivo'  => (float) $caja->total_efectivo,
+            'entradas'         => $resumen['entradas_movimientos'],
+            'salidas'          => round($resumen['salidas_movimientos'] - $guardado, 2),
+            // Ventas que cambiaron ya cerrado el turno (p. ej. una cancelación).
+            'cambios_despues'  => round($esperado - $resumen['efectivo_esperado'], 2),
+            'esperado'         => round($esperado + $guardado, 2),
+            'contado'          => $abierta ? null : round((float) $caja->efectivo_contado + $guardado, 2),
+            'diferencia'       => $abierta ? null : (float) $caja->diferencia,
+            'piezas'           => $caja->conteo['piezas'] ?? [],
+            'guardado'         => $guardado,
+            'guardado_en'      => $caja->conteo['guardado_en'] ?? null,
+            'se_quedo'         => $abierta ? null : (float) $caja->efectivo_contado,
+            'observaciones'    => $caja->observaciones,
+        ]);
     }
 }

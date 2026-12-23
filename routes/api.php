@@ -102,7 +102,8 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     // Kardex
     Route::middleware('can:ver inventario')->group(function () {
         Route::get('inventario/movimientos', [InventarioController::class, 'movimientos']);
-        Route::get('inventario/productos/{producto}/kardex', [InventarioController::class, 'kardexProducto']);
+        Route::get('inventario/productos/{producto}/kardex', [InventarioController::class, 'kardexProducto'])->withTrashed();
+        Route::get('inventario/productos/{producto}/cambios', [InventarioController::class, 'cambiosProducto'])->whereNumber('producto');
         Route::get('inventario/entradas', [InventarioController::class, 'entradas']);
         Route::get('inventario/entradas/{entrada}', [InventarioController::class, 'entrada']);
     });
@@ -212,12 +213,14 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::post('entregar', [CajaController::class, 'entregar']);
         Route::get('cortes', [CajaController::class, 'cortes']);
         Route::get('cortes/{caja}', [CajaController::class, 'corte']);
-        // Caja chica, caja grande, etc. (crear/editar/cancelar: solo admin, en el controlador)
+        // Cajas que crea el negocio, además de la principal (crear/editar/eliminar/cancelar: solo admin, en el controlador)
         Route::middleware('can:gestionar caja')->group(function () {
             Route::get('fondos', [FondoCajaController::class, 'index']);
             Route::post('fondos', [FondoCajaController::class, 'store']);
-            Route::post('fondos/activar', [FondoCajaController::class, 'activar']);
+            Route::put('fondos/principal', [FondoCajaController::class, 'renombrarPrincipal']);
             Route::put('fondos/{fondo}', [FondoCajaController::class, 'update'])->whereNumber('fondo');
+            Route::post('fondos/{fondo}/conteo', [FondoCajaController::class, 'contar'])->whereNumber('fondo');
+            Route::delete('fondos/{fondo}', [FondoCajaController::class, 'destroy'])->whereNumber('fondo');
             Route::get('movimientos', [FondoCajaController::class, 'movimientos']);
             Route::post('movimientos', [FondoCajaController::class, 'registrar']);
             Route::post('movimientos/{movimiento}/cancelar', [FondoCajaController::class, 'cancelar'])->whereNumber('movimiento');
