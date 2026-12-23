@@ -680,16 +680,9 @@ php artisan migrate --force
 - `MercadoLibreService::syncExistencias($ids)`: usarlo después de cualquier entrada de mercancía, fuera de la transacción.
 - Test: `tests/Feature/ComprasTest.php`.
 
-## Detector de fugas (2026-12-23)
-- `GET /api/fugas?dias=7|30|90` (`can:ver fugas`, `FugasService`): señales de dinero que se puede estar yendo. Pantalla `/fugas` (`pages/fugas/Fugas.jsx`, va con el módulo `reportes`, no es módulo de plan) y aviso en el Dashboard (`AvisoFugas`). Permiso nuevo, solo para `admin` porque habla del personal; el dueño lo asigna en Roles.
-- **Son señales, no acusaciones**: los textos nunca dicen que alguien robó.
-- Personas: cancelaciones (de quien VENDIÓ, no de quien canceló), devoluciones (de quien la hizo) y descuentos a mano (sin promociones). Salen con 3 casos o más, 20 ventas o más y el doble que el resto del equipo; sin equipo con quién comparar, con un mínimo fijo. Tres canceladas más de una hora después de cobrarse avisan siempre. Faltantes de caja: dos turnos que sumen $50, o $200 en total; diferencias menores a $10 no cuentan.
-- Productos: vendido abajo del costo (por partida, ya con descuentos y promociones), costo que subió sin subir el precio (compara con el primer costo de los últimos 90 días guardado en `venta_items`, sin importar el periodo) y faltantes de inventario (ajustes a la baja, menos lo que otro conteo encontró de más).
-- `perdido` suma solo faltantes de caja, faltantes de inventario y ventas abajo del costo. Cancelaciones, devoluciones y descuentos no suman: pueden ser normales.
-- Un motivo rápido nuevo en `motivosAjuste.js` que no sea pérdida se agrega a `FugasService::NO_ES_PERDIDA`.
-- Columna nueva `ventas.cancelada_at`: cuándo se canceló (`created_at` es cuándo se vendió). Todo código que cancele una venta debe llenarla.
-- Ventas acepta `location.state.folio` (busca en todas las fechas) y Productos `location.state.buscar`.
-- Test: `tests/Feature/FugasTest.php`.
+## Detector de fugas: QUITADO (2026-12-23)
+- El dueño pidió quitarlo el mismo día que se publicó (pantalla, aviso del Dashboard, `GET /api/fugas` y permiso `ver fugas`). No volver a agregarlo sin que lo pida. El código está en el historial de git (backend `8ca6920`, frontend `4bd164a`).
+- Se conserva `ventas.cancelada_at`: cuándo se canceló (`created_at` es cuándo se vendió). Todo código que cancele una venta debe llenarla.
 
 ## La configuración se lee desde cualquier perfil (2026-12-23)
 - **Bug resuelto**: el logo y el nombre del negocio solo los veía el admin. `GET /api/configuracion` exigía `gestionar configuracion` y a los demás les respondía 403; por lo mismo el vendedor tampoco tenía el ticket configurado (la impresión fallaba), ni puntos, descuento máximo, envío por WhatsApp o stock mínimo del negocio.
@@ -704,3 +697,4 @@ php artisan migrate --force
 - **Bug resuelto**: el corte restaba del efectivo todos los pagos a proveedores, también tarjeta y transferencia. Ahora solo efectivo que no sea `fuera_de_caja` (cambia el total de cortes pasados que tenían esos pagos). En el corte por periodo `pagos_proveedores` es solo lo de la caja y `pagos_proveedores_otros` lo demás. El reparto sigue restando todos.
 - Entregar caja: el botón queda deshabilitado ("Elige a quién entregas") hasta elegir quién recibe (decisión del dueño).
 - Test: `tests/Feature/PagoProveedorCajaTest.php`.
+- **Bug resuelto: el corte del día sumaba dos veces las ventas de un turno entregado (2026-12-23)**: usaba como fondo inicial el del último turno, que ya trae el efectivo del anterior. Ahora `CortesController::hoy` sigue `recibida_de_caja_id` hasta el primer turno del día (dentro del filtro de cajero). Test en `CajaEntregaTurnoTest`.

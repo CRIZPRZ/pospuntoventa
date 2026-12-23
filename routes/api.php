@@ -3,7 +3,6 @@
 use App\Http\Controllers\Api\SuperAdmin\EmpresaController as SuperAdminEmpresaController;
 use App\Http\Controllers\Api\SuperAdmin\PlanController as SuperAdminPlanController;
 use App\Http\Controllers\Api\SuperAdmin\ConfigFiscalController as SuperAdminConfigFiscalController;
-use App\Http\Controllers\Api\FugasController;
 use App\Http\Controllers\Api\SuscripcionFacturaController;
 use App\Http\Controllers\Api\BillingController;
 use App\Http\Controllers\Api\PasswordResetController;
@@ -269,7 +268,6 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     // Lo más vendido: Reportes y Dashboard (permiso 'ver reportes' o 'ver dashboard', validado en el controlador)
     Route::get('reportes/estrellas', [ReportesController::class, 'estrellas']);
 
-    Route::get('fugas', [FugasController::class, 'index'])->middleware('can:ver fugas');
 
     // Reportes
     Route::middleware('can:ver reportes')->group(function () {

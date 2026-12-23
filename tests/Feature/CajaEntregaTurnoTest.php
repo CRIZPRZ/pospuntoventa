@@ -102,4 +102,32 @@ class CajaEntregaTurnoTest extends TestCase
         $this->assertCount(1, $abiertas);
         $this->assertSame($this->fati->id, $abiertas->first()->user_id);
     }
+
+    public function test_corte_del_dia_no_suma_dos_veces_las_ventas_del_turno_entregado(): void
+    {
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-23 12:00', \App\Support\Fechas::tz()));
+        $permiso = \Spatie\Permission\Models\Permission::findOrCreate('ver cortes', 'web');
+        $this->fati->givePermissionTo($permiso);
+        $vender = function (User $u, float $monto) {
+            $venta = \App\Models\Venta::query()->create(['sucursal_id' => $this->sucursal->id, 'user_id' => $u->id, 'folio' => "V-{$u->id}",
+                'subtotal' => $monto, 'total' => $monto, 'tipo_pago' => 'efectivo', 'estado' => 'completada']);
+            $venta->pagos()->create(['metodo' => 'efectivo', 'monto' => $monto]);
+            Caja::query()->where('user_id', $u->id)->where('estado', 'abierta')->increment('total_efectivo', $monto);
+        };
+
+        $this->abrirComo($this->abi, 1000);
+        $vender($this->abi, 500);
+        $this->travel(1)->hours();
+        $this->postJson('/api/caja/entregar', ['efectivo_contado' => 1500, 'recibe_user_id' => $this->fati->id])->assertOk();
+        $vender($this->fati, 200);
+
+        $this->actingAs($this->fati, 'sanctum');
+        $corte = $this->getJson('/api/cortes/hoy')->assertOk();
+        $this->assertEquals([1000, 1700], [$corte->json('entradas_efectivo.inicio_caja'), $corte->json('dinero_caja.total')]);
+        $this->assertEquals(1700, $this->getJson('/api/caja/actual')->json('efectivo_esperado'));
+
+        // Solo de quien recibió: sí empezó con lo que le entregaron.
+        $suyo = $this->getJson("/api/cortes/hoy?cajero_id={$this->fati->id}")->assertOk();
+        $this->assertEquals([1500, 1700], [$suyo->json('entradas_efectivo.inicio_caja'), $suyo->json('dinero_caja.total')]);
+    }
 }

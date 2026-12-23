@@ -76,9 +76,16 @@ class CortesController extends Controller
         if ($cajeroId) {
             $cajaQuery->where('user_id', $cajeroId);
         }
-        $caja = $cajaQuery->latest('abierta_at')->first();
+        $cajas = $cajaQuery->latest('abierta_at')->get()->keyBy('id');
+        $caja  = $cajas->first();
 
-        $fondoInicial = $caja ? (float) $caja->fondo_inicial : 0;
+        // Entrega de turno: el fondo de quien recibe ya trae las ventas del turno anterior, que abajo se
+        // suman completas. Se regresa hasta el primer turno de la cadena que entra en este corte.
+        $primera = $caja;
+        while ($primera?->recibida_de_caja_id && $cajas->has($primera->recibida_de_caja_id)) {
+            $primera = $cajas[$primera->recibida_de_caja_id];
+        }
+        $fondoInicial = $primera ? (float) $primera->fondo_inicial : 0;
 
         // Caja chica/grande: lo que entró y salió de la caja de ventas ese día.
         $movCaja = fn (string $columna) => (float) DB::table('movimientos_caja')
