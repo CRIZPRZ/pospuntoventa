@@ -9,6 +9,7 @@ use App\Models\ImportacionProducto;
 use App\Models\Producto;
 use App\Services\ImportacionProductosService;
 use App\Services\InventarioService;
+use App\Services\KitService;
 use App\Services\MercadoLibreService;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
@@ -22,7 +23,7 @@ class ProductoController extends Controller
     use ScopesBySucursal;
 
     // Relaciones que siempre acompañan a un producto en las respuestas.
-    private const RELACIONES = ['categoria', 'marca', 'proveedor', 'proveedores:id,nombre', 'mercadoLibre'];
+    public const RELACIONES = ['categoria', 'marca', 'proveedor', 'proveedores:id,nombre', 'mercadoLibre'];
 
     public function __construct(private MercadoLibreService $meliService)
     {
@@ -70,10 +71,17 @@ class ProductoController extends Controller
             $query->whereHas('proveedores', fn ($q) => $q->where('proveedores.id', $request->integer('proveedor_id')));
         }
 
+        // Pantallas que mueven existencias piden `kits=sin`: un kit no se surte ni se ajusta.
+        match ($request->input('kits')) {
+            'sin'   => $query->where('es_kit', false),
+            'solo'  => $query->where('es_kit', true),
+            default => null,
+        };
+
         // Filtros de estado: van aquí y no en el frontend, que solo tiene la página actual.
         match ($request->input('stock')) {
             'bajo'      => $query->stockBajo(InventarioService::stockMinimoGeneral()),
-            'sin_stock' => $query->where('stock', '<=', 0),
+            'sin_stock' => $query->where('es_kit', false)->where('stock', '<=', 0),
             default     => null,
         };
 
@@ -116,8 +124,10 @@ class ProductoController extends Controller
         // El mínimo de mayoreo va calculado: el cajero no puede leer la configuración del negocio.
         $general = InventarioService::mayoreoGeneral();
 
-        return response()->json($query->paginate($request->integer('per_page', 50))
-            ->through(fn (Producto $p) => $p->setAttribute('mayoreo_minimo', $p->mayoreoMinimo($general))));
+        $pagina = $query->paginate($request->integer('per_page', 50));
+        KitService::enriquecer($pagina->getCollection());
+
+        return response()->json($pagina->through(fn (Producto $p) => $p->setAttribute('mayoreo_minimo', $p->mayoreoMinimo($general))));
     }
 
     public function store(Request $request)
@@ -138,11 +148,15 @@ class ProductoController extends Controller
 
     public function show(Producto $producto)
     {
-        return response()->json($producto->load(self::RELACIONES));
+        $producto->load(self::RELACIONES);
+        KitService::enriquecer($producto);
+
+        return response()->json($producto);
     }
 
     public function update(Request $request, Producto $producto)
     {
+        abort_if((bool) $producto->es_kit, 422, 'Es un kit: actualiza EventPOS para poder editarlo.');
         $data = $this->validated($request, $producto);
         $proveedores = self::extraerProveedores($data);
         $motivo = $request->validate(['motivo_stock' => ['nullable', 'string', 'max:255']])['motivo_stock'] ?? null;
@@ -201,6 +215,7 @@ class ProductoController extends Controller
 
         $producto = \Illuminate\Support\Facades\DB::transaction(function () use ($producto, $data) {
             $locked = Producto::lockForUpdate()->findOrFail($producto->id);
+            $locked->rechazarSiEsKit();
             InventarioService::con(
                 ['tipo' => 'entrada', 'referencia' => 'Punto de venta', 'nota' => 'Agregado al vender sin existencias'],
                 fn () => $locked->increment('stock', $data['cantidad'])
@@ -224,6 +239,8 @@ class ProductoController extends Controller
 
     public function destroy(Producto $producto)
     {
+        $kit = $producto->enKits()->value('productos.nombre');
+        abort_if($kit !== null, 422, "No se puede eliminar: está en el kit {$kit}. Quítalo de ahí primero.");
         $producto->delete();
 
         return response()->json(['message' => 'Producto eliminado']);

@@ -149,6 +149,7 @@ class InventarioService
 
             foreach ($porProducto as $productoId => $dato) {
                 $producto = Producto::lockForUpdate()->findOrFail($productoId);
+                $producto->rechazarSiEsKit();
                 // Sin costo capturado: a cuánto lo vendió ese proveedor la última vez; si no se sabe, el precio de compra.
                 $costo = $dato['costo_unitario'] ?? (float) (($proveedorId
                     ? DB::table('producto_proveedor')->where(['producto_id' => $productoId, 'proveedor_id' => $proveedorId])->value('ultimo_costo')

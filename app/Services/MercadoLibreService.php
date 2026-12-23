@@ -897,7 +897,7 @@ class MercadoLibreService
             ->keyBy('meli_item_id');
 
         // Cargar todos los productos sin ML para fuzzy match
-        $candidatos = Producto::whereDoesntHave('mercadoLibre')
+        $candidatos = Producto::where('es_kit', false)->whereDoesntHave('mercadoLibre')
             ->get(['id', 'nombre', 'precio', 'stock']);
 
         foreach ($items as &$item) {
@@ -989,7 +989,7 @@ class MercadoLibreService
                     $titleNorm = mb_strtolower(trim($body['title']));
                     $mejorPct = 0;
 
-                    Producto::whereDoesntHave('mercadoLibre')
+                    Producto::where('es_kit', false)->whereDoesntHave('mercadoLibre')
                         ->get(['id', 'nombre'])
                         ->each(function ($candidato) use ($titleNorm, &$producto, &$mejorPct) {
                             similar_text($titleNorm, mb_strtolower(trim($candidato->nombre)), $pct);

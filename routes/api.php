@@ -14,7 +14,9 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CajaController;
 use App\Http\Controllers\Api\FondoCajaController;
 use App\Http\Controllers\Api\CategoriaController;
+use App\Http\Controllers\Api\KitController;
 use App\Http\Controllers\Api\MarcaController;
+use App\Http\Controllers\Api\PromocionController;
 use App\Http\Controllers\Api\RepartoDineroController;
 use App\Http\Controllers\Api\MetaVentaController;
 use App\Http\Controllers\Api\PrimerosPasosController;
@@ -114,6 +116,8 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::put('campos-producto/{campo}', [\App\Http\Controllers\Api\CampoProductoController::class, 'update']);
         Route::delete('campos-producto/{campo}', [\App\Http\Controllers\Api\CampoProductoController::class, 'destroy']);
         Route::post('productos', [ProductoController::class, 'store']);
+        Route::post('kits', [KitController::class, 'store']);
+        Route::put('kits/{kit}', [KitController::class, 'update']);
         Route::post('productos/importar', [ProductoController::class, 'importar']);
         Route::post('productos/importar/previa', [ProductoController::class, 'importarPrevia']);
         Route::get('importaciones-productos', [ProductoController::class, 'importaciones']);
@@ -151,6 +155,16 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::delete('reparto/apartados/{apartado}', [RepartoDineroController::class, 'borrarApartado']);
         Route::post('reparto/repartos', [RepartoDineroController::class, 'store']);
         Route::delete('reparto/repartos/{reparto}', [RepartoDineroController::class, 'destroy']);
+    });
+
+    // Promociones: el POS las lee sin permiso (las necesita el cajero)
+    Route::get('promociones/pos', [PromocionController::class, 'pos']);
+    Route::middleware('can:gestionar promociones')->group(function () {
+        Route::get('promociones', [PromocionController::class, 'index']);
+        Route::post('promociones', [PromocionController::class, 'store']);
+        Route::put('promociones/{promocion}', [PromocionController::class, 'update']);
+        Route::patch('promociones/{promocion}/toggle', [PromocionController::class, 'toggle']);
+        Route::delete('promociones/{promocion}', [PromocionController::class, 'destroy']);
     });
 
     // Marcas (mismo funcionamiento que categorías)

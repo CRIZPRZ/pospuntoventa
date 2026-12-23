@@ -19,7 +19,7 @@ class Producto extends Model
         'empresa_id', 'sucursal_id', 'categoria_id', 'marca_id', 'proveedor_id', 'nombre', 'descripcion', 'codigo',
         'codigo_barras', 'precio', 'precio_mayoreo', 'mayoreo_desde', 'precio_compra', 'stock', 'stock_minimo', 'unidad',
         'imagen', 'imagenes', 'activo', 'disponible_ml', 'control_stock',
-        'puntos_por_unidad', 'atributos',
+        'puntos_por_unidad', 'atributos', 'es_kit',
     ];
 
     /** Piezas desde las que se cobra mayoreo (propio o general del negocio); null = no aplica. */
@@ -35,6 +35,7 @@ class Producto extends Model
         'precio_compra'     => 'decimal:2',
         'activo'            => 'boolean',
         'control_stock'     => 'boolean',
+        'es_kit'            => 'boolean',
         'puntos_por_unidad' => 'integer',
         'mayoreo_desde'     => 'integer',
         // Campos personalizados del negocio: {id de campos_producto: valor}.
@@ -73,6 +74,13 @@ class Producto extends Model
             }
             if (!$model->sucursal_id && app()->bound('sucursal_id')) {
                 $model->sucursal_id = app('sucursal_id');
+            }
+        });
+
+        // Un kit no tiene existencias, costo ni proveedor propios (ver KitService), venga de donde venga el cambio.
+        static::saving(function (self $model) {
+            if ($model->es_kit) {
+                $model->forceFill(['stock' => 0, 'control_stock' => false, 'precio_compra' => 0, 'proveedor_id' => null]);
             }
         });
 
@@ -232,6 +240,24 @@ class Producto extends Model
         if ((float) $this->precio_compra > 0 && DB::table('producto_proveedor')->where('producto_id', $this->id)->count() === 1) {
             $this->ligarProveedor((int) $this->proveedor_id, (float) $this->precio_compra);
         }
+    }
+
+    /** Lo que lleva un kit, con `pivot.cantidad`. Incluye eliminados: con uno faltante el kit ya no se puede armar. */
+    public function piezasKit(): BelongsToMany
+    {
+        return $this->belongsToMany(self::class, 'producto_kit', 'kit_id', 'producto_id')->withPivot('cantidad')->withTrashed();
+    }
+
+    /** Kits que llevan este producto. */
+    public function enKits(): BelongsToMany
+    {
+        return $this->belongsToMany(self::class, 'producto_kit', 'producto_id', 'kit_id');
+    }
+
+    /** Un kit no se surte ni se ajusta: eso se hace con sus piezas. */
+    public function rechazarSiEsKit(): void
+    {
+        abort_if((bool) $this->es_kit, 422, "{$this->nombre} es un kit: sus existencias salen de los productos que lleva.");
     }
 
     public function movimientosInventario(): HasMany

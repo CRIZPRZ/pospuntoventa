@@ -140,3 +140,19 @@ para no duplicar la venta), reportes y kardex (no filtran por proveedor), Mercad
 
 No aplica: alta rápida y ticket con IA (no capturan mayoreo; usan el mínimo general), exportar Excel (es lista de surtido, no
 trae precio de mayoreo), Mercado Libre (un solo precio), kardex y reportes (usan lo cobrado).
+
+## 10. Kits (2026-12-23)
+
+`productos.es_kit` + `producto_kit`. Existencias y costo se calculan de sus piezas; en la BD quedan en 0.
+
+| Qué | Dónde |
+|---|---|
+| Reglas y valores calculados | `KitService`, `Producto::piezasKit()` / `enKits()` / `rechazarSiEsKit()` |
+| Alta y edición | `KitController` (registra "Contenido del kit" en el historial), `modals/KitModal.jsx` |
+| Venta, cancelación, devolución | `VentaController`, `DevolucionService` (`venta_items.componentes`) |
+| Filtro | `ProductoController::index` (`kits=sin` / `solo`) |
+| Frontend | `utils/kits.js`, `cartStore.js`, `POS.jsx`, `Productos.jsx`, `utils/stock.js` |
+| Tests | `tests/Feature/KitsTest.php` |
+
+No aplica: importar y exportar Excel, surtir, ticket con IA y ajuste (se hacen con las piezas), alta rápida (`CreateProductoModal`),
+Mercado Libre, `HistorialProductoService::CAMPOS` (`es_kit` no cambia; el contenido lo registra `KitController`).

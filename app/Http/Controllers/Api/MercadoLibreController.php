@@ -149,6 +149,7 @@ class MercadoLibreController extends Controller
 
     public function publish(Producto $producto, Request $request)
     {
+        abort_if((bool) $producto->es_kit, 422, 'Los kits todavía no se pueden publicar en Mercado Libre.');
         if (!$this->meliService->isConnected()) {
             return response()->json(['message' => 'Mercado Libre no está conectado'], 400);
         }

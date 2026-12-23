@@ -245,7 +245,7 @@ class CotizacionController extends Controller
                 'producto_id'     => $item->producto_id,
                 'nombre_producto' => $item->descripcion,
                 'precio_unitario' => $item->precio_unitario,
-                'costo_unitario'  => $item->producto?->precio_compra ?? 0,
+                'costo_unitario'  => $item->producto ? \App\Services\KitService::costo($item->producto) : 0,
                 'cantidad'        => $item->cantidad,
                 'descuento'       => $item->descuento,
                 'subtotal'        => $item->subtotal,

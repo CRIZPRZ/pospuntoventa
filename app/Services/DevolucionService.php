@@ -150,14 +150,17 @@ class DevolucionService
                     'cantidad'        => -1 * $linea['cantidad'],
                     'descuento'       => 0,
                     'subtotal'        => -1 * $linea['subtotal'],
+                    'promocion_id'    => $item->promocion_id,
+                    'promocion'       => $item->promocion,
+                    'componentes'     => $item->componentes,
                 ]);
 
-                $producto = $item->producto;
-                if ($venta->stock_descontado && ($pedidos[$item->id]['regresar_stock'] ?? true) && $producto?->control_stock) {
+                $regresa = $venta->stock_descontado && ($pedidos[$item->id]['regresar_stock'] ?? true);
+                foreach ($regresa ? KitService::piezasDe($item) : [] as [$pieza, $porUnidad, $costoPieza]) {
                     InventarioService::con(
-                        ['tipo' => 'devolucion', 'referencia' => $devolucion->folio, 'venta_id' => $devolucion->id, 'costo_unitario' => $item->costo_unitario,
+                        ['tipo' => 'devolucion', 'referencia' => $devolucion->folio, 'venta_id' => $devolucion->id, 'costo_unitario' => $costoPieza,
                             'nota' => "Devolución de {$venta->folio}" . ($motivo ? ": {$motivo}" : '')],
-                        fn () => $producto->increment('stock', $linea['cantidad'])
+                        fn () => $pieza->increment('stock', $linea['cantidad'] * $porUnidad)
                     );
                 }
             }

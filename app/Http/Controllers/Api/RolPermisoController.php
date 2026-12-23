@@ -50,6 +50,7 @@ class RolPermisoController extends Controller
             'Productos'         => ['ver productos', 'gestionar productos'],
             'Categorías'        => ['ver categorias', 'gestionar categorias'],
             'Marcas'            => ['ver marcas', 'gestionar marcas'],
+            'Promociones'       => ['gestionar promociones'],
             'Ventas'            => ['ver ventas', 'realizar ventas', 'cancelar ventas'],
             'Caja'              => ['ver cortes', 'gestionar caja'],
             'Cortes'            => ['ver cortes', 'gestionar cortes'],

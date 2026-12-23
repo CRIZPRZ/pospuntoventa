@@ -340,6 +340,7 @@ class ReportesController extends Controller
         return Producto::whereIn('id', $catIds)
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
             ->get()
+            ->tap(fn ($todos) => \App\Services\KitService::enriquecer($todos))
             ->map(function ($p) use ($vendidos) {
                 $v = $vendidos->get($p->id);
                 return [

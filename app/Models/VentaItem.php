@@ -10,6 +10,7 @@ class VentaItem extends Model
     protected $fillable = [
         'venta_id', 'origen_item_id', 'producto_id', 'nombre_producto',
         'precio_unitario', 'costo_unitario', 'cantidad', 'descuento', 'subtotal',
+        'promocion_id', 'promocion', 'componentes',
     ];
 
     protected $casts = [
@@ -17,6 +18,7 @@ class VentaItem extends Model
         'costo_unitario' => 'decimal:2',
         'descuento' => 'decimal:2',
         'subtotal' => 'decimal:2',
+        'componentes' => 'array',
     ];
 
     public function venta(): BelongsTo

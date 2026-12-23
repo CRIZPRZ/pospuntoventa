@@ -54,7 +54,7 @@ class TicketCompraService
      */
     public function emparejar(array $lineas, ?int $proveedorId, ?int $sucursalId): array
     {
-        $base = fn () => Producto::query()->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId));
+        $base = fn () => Producto::where('es_kit', false)->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId));
 
         // 1) Código de barras / código interno exacto (una sola consulta para todo el ticket).
         $variantes = [];

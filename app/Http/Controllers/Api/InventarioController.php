@@ -96,6 +96,7 @@ class InventarioController extends Controller
 
         $producto = \Illuminate\Support\Facades\DB::transaction(function () use ($data) {
             $p = Producto::query()->lockForUpdate()->findOrFail($data['producto_id']);
+            $p->rechazarSiEsKit();
             abort_if($this->sucursalId() && $p->sucursal_id && (int) $p->sucursal_id !== $this->sucursalId(), 404);
             if ((int) $p->stock === (int) $data['existencia']) {
                 throw \Illuminate\Validation\ValidationException::withMessages(['existencia' => "La existencia ya es {$data['existencia']}."]);

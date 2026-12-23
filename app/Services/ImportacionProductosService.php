@@ -402,6 +402,8 @@ class ImportacionProductosService
             ->where(fn ($w) => $w->where('m.tipo', 'ajuste')->orWhere('m.nota', 'like', 'Stock sincronizado%')));
         $usados = collect(['venta_items', 'cotizacion_items', 'pedido_items', 'producto_meli'])
             ->map(fn ($tabla) => $con(fn ($q) => $q->selectRaw('1')->from("{$tabla} as u")->whereColumn('u.producto_id', 'i.producto_id')))
+            ->push($con(fn ($q) => $q->selectRaw('1')->from('producto_kit as k')->join('productos as pk', 'pk.id', '=', 'k.kit_id')
+                ->whereNull('pk.deleted_at')->whereColumn('k.producto_id', 'i.producto_id')))
             ->reduce(fn ($todos, $ids) => $todos->union($ids), collect());
 
         return $importacion->items()->orderBy('id')->get()->chunk(500)->flatMap(function ($items) use ($posteriores, $movimientos, $stockFijado, $usados) {
@@ -425,7 +427,7 @@ class ImportacionProductosService
 
                 if ($item->accion === 'creado') {
                     return match (true) {
-                        $usados->has($p->id) || $movimientos->has($p->id) => $conservar('Ya tiene ventas u otros movimientos'),
+                        $usados->has($p->id) || $movimientos->has($p->id) => $conservar('Ya tiene ventas, otros movimientos o está en un kit'),
                         $editados || !$provsIntactos || $p->imagen => $conservar('Lo editaron después de importarlo'),
                         default => $paso + ['accion' => 'eliminar'],
                     };

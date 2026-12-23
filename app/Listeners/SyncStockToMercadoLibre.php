@@ -28,7 +28,8 @@ class SyncStockToMercadoLibre
             return;
         }
 
-        $productoIds = $event->productoIds ?: $event->venta->items->pluck('producto_id')->toArray();
+        $productoIds = $event->productoIds ?: $event->venta->items
+            ->flatMap(fn ($i) => [$i->producto_id, ...array_column($i->componentes ?? [], 'producto_id')])->filter()->unique()->values()->all();
 
         $productos = Producto::with('mercadoLibre')
             ->whereIn('id', $productoIds)

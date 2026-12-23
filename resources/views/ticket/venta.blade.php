@@ -125,6 +125,7 @@
           <td>
             {{ $item->nombre_producto }}<br>
             <span class="qty">{{ (int)$item->cantidad }} × ${{ number_format((float)$item->precio_unitario,2) }}</span>
+            @if($item->promocion && (float)$item->descuento > 0)<br><span class="qty">{{ $item->promocion }}: −${{ number_format((float)$item->descuento,2) }}</span>@endif
           </td>
           <td class="right">${{ number_format((float)$item->subtotal,2) }}</td>
         </tr>
@@ -136,7 +137,7 @@
   {{-- TOTALS --}}
   <div class="totals" style="margin-top:14px">
     @if((float)$venta->descuento > 0)
-      <div class="trow"><span class="trow-label">Subtotal</span><span class="trow-val">${{ number_format((float)$venta->subtotal,2) }}</span></div>
+      <div class="trow"><span class="trow-label">Subtotal</span><span class="trow-val">${{ number_format((float)$venta->total + (float)$venta->descuento - (float)$venta->impuesto,2) }}</span></div>
       <div class="trow"><span class="trow-label">Descuento</span><span class="trow-val" style="color:#dc2626">-${{ number_format((float)$venta->descuento,2) }}</span></div>
     @endif
     @if((float)$venta->impuesto > 0)

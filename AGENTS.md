@@ -647,3 +647,20 @@ php artisan migrate --force
 - **Subir existencias a mano (`ajuste` positivo) cuenta como compra** (decisión del dueño), salvo con un motivo de `MOTIVOS_NO_COMPRA`. Si se agrega un motivo rápido que no sea compra en `motivosAjuste.js` (frontend), agregarlo también ahí.
 - `nuevos` = alta de productos con existencia e importación de Excel. La existencia que ya había al activar el kardex no cuenta como entrada.
 - Test: `tests/Feature/EvolucionInventarioTest.php`.
+
+## Promociones (2026-12-23)
+- Tabla `promociones` (por sucursal, como categorías y marcas): `tipo` `nxm` (3x2) | `precio_fijo` ("2 por $150") | `porcentaje`; `aplica_a` todo|productos|categorias|marcas + `ids`; `fecha_inicio`, `fecha_fin` (null = sin término), `activo`.
+- **El cálculo está solo en el frontend** (`utils/promociones.js`) para que funcione sin conexión. La venta manda el ahorro dentro de `items.*.descuento` y cuál se usó en `items.*.promocion_id`; se guarda con el nombre (`venta_items.promocion`), que sigue si se borra la promoción. Un id que ya no existe o es de otro negocio se ignora, no rechaza la venta.
+- Reglas (decisión del dueño): no se suman con mayoreo ni con descuento a mano, se cobra lo más barato; en un 3x2 se regalan las piezas más baratas y se pueden combinar productos; cada pieza entra en una sola promoción. No aplican a venta libre, precio escrito a mano, cotizaciones ni pedidos. En ventas de días anteriores cuenta la fecha de la venta.
+- El ahorro se reparte entre las piezas del grupo según su precio: al devolver una se regresa lo que se pagó por ella. No se recalcula la promoción con las piezas que se quedan.
+- `GET /api/promociones/pos` solo pide sesión (la necesita el cajero). Lo demás, permiso `gestionar promociones` (la migración lo da a `admin` y a quien tenía `gestionar productos`). No es módulo de plan: va con `productos`.
+- **Bug resuelto: el subtotal de los tickets no cuadraba con descuento**: `ventas.subtotal` ya trae restados los descuentos de línea, y el ticket decía "Subtotal 90, Descuento −10, Total 90". Los tickets muestran `total + descuento − impuesto`. No usar `venta.subtotal` como "antes de descuento".
+- Test: `tests/Feature/PromocionesTest.php`.
+
+## Kits (2026-12-23)
+- Un kit es un producto con `es_kit` que se arma con piezas de otros (`producto_kit`: `kit_id`, `producto_id`, `cantidad`). **No tiene existencias, costo ni proveedor propios**: en la BD su `stock` siempre es 0 (lo fuerza `Producto::saving`), para que nunca se cuente doble en valor de inventario, evolución o reportes.
+- `KitService::enriquecer()` pone en las respuestas (`GET /productos`, `/productos/{id}`, reportes por categoría) `stock` = cuántos se pueden armar, `precio_compra` = costo de sus piezas y `componentes`. No guardar un modelo enriquecido. Código nuevo que devuelva productos con stock debe llamarlo.
+- Vender descuenta cada pieza (kardex `venta`, nota "En el kit …") y valida sumando toda la venta, porque un producto puede ir suelto y dentro de un kit. `venta_items.componentes` guarda qué llevaba el kit: cancelar y devolver regresan eso (`KitService::piezasDe()`), aunque el kit se haya editado después.
+- `POST /api/kits`, `PUT /api/kits/{id}` (`gestionar productos`). Listar, vender, etiquetas, promociones y eliminar: como cualquier producto. Mínimo 2 piezas, sin kits dentro de kits y con productos de la misma sucursal.
+- No se surten ni se ajustan (422). Pantallas que mueven existencias piden `GET /productos?kits=sin` (`solo` = únicamente kits). No se puede eliminar un producto que está en un kit. No se publican en Mercado Libre (ML ya tiene sus propios kits en `producto_meli_kits`, que son otra cosa).
+- Test: `tests/Feature/KitsTest.php`.

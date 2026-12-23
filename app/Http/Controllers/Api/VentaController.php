@@ -6,10 +6,12 @@ use App\Support\Fechas;
 use App\Models\Cliente;
 use App\Models\Caja;
 use App\Models\Producto;
+use App\Models\Promocion;
 use App\Models\Venta;
 use App\Http\Controllers\Controller;
 use App\Services\DevolucionService;
 use App\Services\InventarioService;
+use App\Services\KitService;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -88,6 +90,8 @@ class VentaController extends Controller
             'items.*.cantidad' => ['required', 'integer', 'min:1'],
             'items.*.precio_unitario' => ['nullable', 'numeric', 'min:0'],
             'items.*.descuento' => ['nullable', 'numeric', 'min:0'],
+            // Promoción que aplicó el POS (su ahorro ya viene en `descuento`). Si ya no existe se ignora: puede ser una venta sin conexión.
+            'items.*.promocion_id' => ['nullable', 'integer'],
             'pagos' => ['nullable', 'array'],
             'pagos.*.metodo' => ['required_with:pagos', Rule::in(['efectivo', 'tarjeta', 'credito'])],
             'pagos.*.monto' => ['required_with:pagos', 'numeric', 'min:0'],
@@ -128,7 +132,8 @@ class VentaController extends Controller
         }
 
         $venta = DB::transaction(function () use ($request, $data, $caja, $fechaVenta, $descontarStock) {
-            $items = collect($data['items'])->map(function ($item) use ($descontarStock) {
+            $promociones = Promocion::whereIn('id', array_filter(array_column($data['items'], 'promocion_id')))->pluck('nombre', 'id');
+            $items = collect($data['items'])->map(function ($item) use ($descontarStock, $promociones) {
                 $cantidad = (int) $item['cantidad'];
 
                 if (empty($item['producto_id'])) {
@@ -146,17 +151,36 @@ class VentaController extends Controller
 
                 $producto = Producto::lockForUpdate()->findOrFail($item['producto_id']);
 
-                if ($descontarStock && $producto->control_stock && $producto->stock < $cantidad) {
-                    abort(422, "Stock insuficiente para {$producto->nombre}");
+                // Lo que sale del inventario: el producto, o las piezas si es un kit.
+                $componentes = null;
+                $costo = (float) ($producto->precio_compra ?? 0);
+                $piezas = [[$producto, $cantidad, $costo]];
+                if ($producto->es_kit) {
+                    $partes = $producto->piezasKit()->lockForUpdate()->get();
+                    abort_if($partes->isEmpty() || $partes->contains(fn ($p) => $p->trashed()), 422, "Al kit {$producto->nombre} le falta un producto. Edítalo antes de venderlo.");
+                    $piezas = $partes->map(fn ($p) => [$p, $p->pivot->cantidad * $cantidad, (float) $p->precio_compra])->all();
+                    $componentes = $partes->map(fn ($p) => ['producto_id' => $p->id, 'nombre' => $p->nombre, 'cantidad' => (int) $p->pivot->cantidad, 'costo' => (float) $p->precio_compra])->values()->all();
+                    $costo = round(array_sum(array_map(fn ($c) => $c['cantidad'] * $c['costo'], $componentes)), 2);
                 }
+                $piezas = array_filter($piezas, fn ($x) => $x[0]->control_stock);
 
                 $precio = (float) ($item['precio_unitario'] ?? $producto->precio);
                 $descuento = (float) ($item['descuento'] ?? 0);
                 $subtotal = max(0, ($precio * $cantidad) - $descuento);
 
-                return ['producto' => $producto, 'nombre' => $producto->nombre, 'costo' => (float) ($producto->precio_compra ?? 0)]
+                return ['producto' => $producto, 'nombre' => $producto->nombre, 'costo' => $costo, 'piezas' => $piezas, 'componentes' => $componentes,
+                    'promocion_id' => isset($promociones[$item['promocion_id'] ?? 0]) ? $item['promocion_id'] : null,
+                    'promocion' => $promociones[$item['promocion_id'] ?? 0] ?? null]
                     + compact('cantidad', 'precio', 'descuento', 'subtotal');
             });
+
+            // Se suma lo que pide toda la venta: el mismo producto puede ir suelto y dentro de un kit.
+            if ($descontarStock) {
+                foreach ($items->flatMap(fn ($i) => $i['piezas'] ?? [])->groupBy(fn ($x) => $x[0]->id) as $grupo) {
+                    $p = $grupo[0][0];
+                    abort_if($p->stock < $grupo->sum(1), 422, "Stock insuficiente para {$p->nombre}");
+                }
+            }
 
             $subtotal = $items->sum('subtotal');
             $descuento = (float) ($data['descuento'] ?? 0);
@@ -224,13 +248,19 @@ class VentaController extends Controller
                     'cantidad' => $item['cantidad'],
                     'descuento' => $item['descuento'],
                     'subtotal' => $item['subtotal'],
+                    'promocion_id' => $item['promocion_id'] ?? null,
+                    'promocion' => $item['promocion'] ?? null,
+                    'componentes' => $item['componentes'] ?? null,
                 ]);
 
-                if ($descontarStock && $item['producto']?->control_stock) {
+                $nota = implode(' · ', array_filter([
+                    empty($item['componentes']) ? null : "En el kit {$item['nombre']}",
+                    $fechaVenta ? 'Venta del ' . date('d/m/Y', strtotime($fechaVenta)) . ' capturada después' : null,
+                ])) ?: null;
+                foreach ($descontarStock ? ($item['piezas'] ?? []) : [] as [$pieza, $salen, $costoPieza]) {
                     InventarioService::con(
-                        ['tipo' => 'venta', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $item['producto']->precio_compra,
-                            'nota' => $fechaVenta ? 'Venta del ' . date('d/m/Y', strtotime($fechaVenta)) . ' capturada después' : null],
-                        fn () => $item['producto']->decrement('stock', $item['cantidad'])
+                        ['tipo' => 'venta', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $costoPieza, 'nota' => $nota],
+                        fn () => $pieza->decrement('stock', $salen)
                     );
                 }
             }
@@ -359,10 +389,10 @@ class VentaController extends Controller
             $venta->load(['items.producto', 'caja', 'cliente']);
 
             foreach ($venta->items as $item) {
-                if ($venta->stock_descontado && $item->producto?->control_stock) {
+                foreach ($venta->stock_descontado ? KitService::piezasDe($item) : [] as [$pieza, $porUnidad, $costoPieza]) {
                     InventarioService::con(
-                        ['tipo' => 'cancelacion', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $item->costo_unitario, 'nota' => $request->input('motivo')],
-                        fn () => $item->producto->increment('stock', $item->cantidad)
+                        ['tipo' => 'cancelacion', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $costoPieza, 'nota' => $request->input('motivo')],
+                        fn () => $pieza->increment('stock', $item->cantidad * $porUnidad)
                     );
                 }
             }
@@ -588,15 +618,18 @@ class VentaController extends Controller
             if ($ticket['mostrar_subtotal_linea'] ?? true) {
                 $printer->text("  Subtotal: $" . $subtotal . "\n");
             }
+            if ($item->promocion && $item->descuento > 0) {
+                $printer->text("  {$item->promocion}: -$" . number_format($item->descuento, 2) . "\n");
+            }
         }
 
         $printer->text(str_repeat('-', $ancho) . "\n");
 
         // Totales
         if ($ticket['mostrar_subtotal'] ?? true) {
-            $printer->text("Subtotal: $" . number_format($venta->subtotal, 2) . "\n");
+            $printer->text("Subtotal: $" . number_format($venta->total + $venta->descuento - $venta->impuesto, 2) . "\n");
         }
-        if ($ticket['mostrar_descuento'] ?? true && $venta->descuento > 0) {
+        if (($ticket['mostrar_descuento'] ?? true) && $venta->descuento > 0) {
             $printer->text("Descuento: $" . number_format($venta->descuento, 2) . "\n");
         }
         if ($ticket['mostrar_iva'] ?? true && $venta->impuesto > 0) {
