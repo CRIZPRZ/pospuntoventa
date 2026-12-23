@@ -616,7 +616,8 @@ php artisan migrate --force
 - Cancelar una venta cobrada así devuelve el dinero (después de cancelar el CFDI). Si falla responde `422 {code: 'devolucion_fallida'}` y no cancela; el admin puede mandar `omitir_devolucion: true`.
 - `RegistrarVentaService` tiene la lógica que estaba en `VentaController@store` (reglas, caja abierta, registrar, totales de caja). Todo cambio al registro de ventas va ahí; no depende del request.
 - La venta queda con `tipo_pago='tarjeta'` y `pagos.referencia` = id del pago: cortes y reportes no cambian. La comisión de Mercado Pago no se registra.
-- Tests: `tests/Feature/MercadoPagoTerminalTest.php` (todo simulado). **Pendiente: probar con una cuenta y una terminal reales.**
+- Tests: `tests/Feature/MercadoPagoTerminalTest.php` (todo simulado).
+- Prueba real sin terminal física: `docker exec -e MP_SANDBOX=1 ventas-app php artisan test --filter=MercadoPagoSandbox` (`MERCADOPAGO_TEST_TOKEN` en `.env` local; terminal virtual `NEWLAND_N950__SBX0000001`). Se salta en la suite normal. Validado 2026-12-23: crear, aprobar, rechazar, cancelar y expirar. El simulador tarda ~50 s y Mercado Pago no deja devolver pagos simulados: **falta probar con terminal real** la devolución (`/refund`), OAuth, activar la terminal y el webhook.
 
 ## Compartir corte por enlace (2026-12-22)
 - `POST /api/cortes/compartir` (`can:ver cortes`) `{tipo: dia, fecha}` o `{tipo: periodo, fecha_inicio, fecha_fin}` + `cajero_id?` → `{url, expira_at}`. La URL es del frontend (`FRONTEND_URL/corte/{token}`).
