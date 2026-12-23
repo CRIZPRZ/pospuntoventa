@@ -424,7 +424,7 @@ class VentaController extends Controller
                 ]);
             }
 
-            $venta->update(['estado' => 'cancelada', 'cancelada_por' => $request->user()->id]);
+            $venta->update(['estado' => 'cancelada', 'cancelada_por' => $request->user()->id, 'cancelada_at' => now()]);
 
             return $venta->fresh(['user', 'canceladoPor', 'items.producto', 'pagos']);
         });

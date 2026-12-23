@@ -56,7 +56,7 @@ class RolPermisoController extends Controller
             'Cortes'            => ['ver cortes', 'gestionar cortes'],
             'Clientes'          => ['ver clientes', 'gestionar clientes'],
             'Abonos'            => ['ver abonos', 'gestionar abonos'],
-            'Reportes'          => ['ver reportes'],
+            'Reportes'          => ['ver reportes', 'ver fugas'],
             'Usuarios'          => ['ver usuarios', 'gestionar usuarios'],
             'Roles'             => ['gestionar roles'],
             'Configuración'     => ['gestionar configuracion'],

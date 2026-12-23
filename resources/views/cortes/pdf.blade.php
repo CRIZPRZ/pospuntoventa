@@ -80,6 +80,9 @@
   <tr><td>Crédito</td><td class="r">{{ $m($corte['credito']) }}</td></tr>
   <tr><td>Pagos de clientes</td><td class="r">{{ $m($corte['pagos_clientes']) }}</td></tr>
   <tr><td>Pagos a proveedores</td><td class="r">{{ $menos($corte['pagos_proveedores']) }}</td></tr>
+  @if(($corte['pagos_proveedores_otros'] ?? 0) > 0)
+  <tr><td>Otros pagos a proveedores (no salieron de la caja)</td><td class="r">{{ $m($corte['pagos_proveedores_otros']) }}</td></tr>
+  @endif
   @if($hayCaja)
   <tr><td>Entradas de caja</td><td class="r">{{ $m($corte['entradas_caja']) }}</td></tr>
   <tr><td>Retiros y gastos</td><td class="r">{{ $menos($corte['salidas_caja']) }}</td></tr>

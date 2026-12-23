@@ -220,15 +220,7 @@ class InventarioController extends Controller
             $request->user()->id,
         );
 
-        // Mercado Libre: refleja el nuevo stock de los productos ligados (fuera de la transacción).
-        Producto::with('mercadoLibre')->whereIn('id', $ids)->whereHas('mercadoLibre')->get()
-            ->each(function ($producto) {
-                try {
-                    $this->meli->syncProductData($producto);
-                } catch (\Throwable $e) {
-                    Log::warning('No se pudo sincronizar con Mercado Libre tras una entrada', ['producto_id' => $producto->id, 'message' => $e->getMessage()]);
-                }
-            });
+        $this->meli->syncExistencias($ids->all()); // fuera de la transacción
 
         return response()->json($entrada, 201);
     }

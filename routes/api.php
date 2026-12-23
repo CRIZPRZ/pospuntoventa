@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\SuperAdmin\EmpresaController as SuperAdminEmpresaController;
 use App\Http\Controllers\Api\SuperAdmin\PlanController as SuperAdminPlanController;
 use App\Http\Controllers\Api\SuperAdmin\ConfigFiscalController as SuperAdminConfigFiscalController;
+use App\Http\Controllers\Api\FugasController;
 use App\Http\Controllers\Api\SuscripcionFacturaController;
 use App\Http\Controllers\Api\BillingController;
 use App\Http\Controllers\Api\PasswordResetController;
@@ -25,6 +26,7 @@ use App\Http\Controllers\Api\ConfiguracionController;
 use App\Http\Controllers\Api\CortesController;
 use App\Http\Controllers\Api\MercadoLibreController;
 use App\Http\Controllers\Api\ProductoController;
+use App\Http\Controllers\Api\ComprasController;
 use App\Http\Controllers\Api\InventarioController;
 use App\Http\Controllers\Api\RegisterController;
 use App\Http\Controllers\Api\UsuarioController;
@@ -101,6 +103,14 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     // Surtir desde la foto del ticket del proveedor (lectura con IA + revisión).
     Route::post('inventario/ticket/leer', [\App\Http\Controllers\Api\TicketCompraController::class, 'leer'])->middleware('throttle:ticket-ia');
     Route::post('inventario/ticket/confirmar', [\App\Http\Controllers\Api\TicketCompraController::class, 'confirmar']);
+
+    // Qué comprar, pedidos a proveedores y mercancía estancada (permisos en el controlador)
+    Route::get('inventario/compras', [ComprasController::class, 'sugerencia']);
+    Route::get('inventario/estancada', [ComprasController::class, 'estancada']);
+    Route::get('inventario/pedidos-proveedor', [ComprasController::class, 'pedidos']);
+    Route::post('inventario/pedidos-proveedor', [ComprasController::class, 'guardarPedido']);
+    Route::post('inventario/pedidos-proveedor/{pedido}/recibir', [ComprasController::class, 'recibir'])->whereNumber('pedido');
+    Route::post('inventario/pedidos-proveedor/{pedido}/cancelar', [ComprasController::class, 'cancelar'])->whereNumber('pedido');
 
     // Kardex
     Route::middleware('can:ver inventario')->group(function () {
@@ -222,7 +232,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     // Caja
     Route::prefix('caja')->group(function () {
         Route::get('actual', [CajaController::class, 'actual']);
-        // Fondo mínimo para abrir: el cajero no puede leer /configuracion (gestionar configuracion).
+        // Fondo mínimo para abrir (también en /configuracion).
         Route::get('apertura', [CajaController::class, 'apertura']);
         Route::post('abrir', [CajaController::class, 'abrir']);
         Route::post('cerrar', [CajaController::class, 'cerrar']);
@@ -258,6 +268,8 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
 
     // Lo más vendido: Reportes y Dashboard (permiso 'ver reportes' o 'ver dashboard', validado en el controlador)
     Route::get('reportes/estrellas', [ReportesController::class, 'estrellas']);
+
+    Route::get('fugas', [FugasController::class, 'index'])->middleware('can:ver fugas');
 
     // Reportes
     Route::middleware('can:ver reportes')->group(function () {
@@ -306,9 +318,9 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::delete('usuarios/{usuario}', [UsuarioController::class, 'destroy']);
     });
 
-    // Configuración
+    // Configuración. Leerla es para todos (logo, tickets, puntos…); sin permiso llega recortada (`show`).
+    Route::get('configuracion', [ConfiguracionController::class, 'show']);
     Route::middleware('can:gestionar configuracion')->group(function () {
-        Route::get('configuracion', [ConfiguracionController::class, 'show']);
         Route::put('configuracion', [ConfiguracionController::class, 'update']);
         Route::patch('configuracion', [ConfiguracionController::class, 'update']);
         Route::post('configuracion/logo', [ConfiguracionController::class, 'uploadLogo']);

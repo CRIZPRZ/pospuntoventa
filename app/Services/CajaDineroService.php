@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Caja;
 use App\Models\FondoCaja;
 use App\Models\MovimientoCaja;
+use App\Models\PagoProveedor;
 use App\Models\Sucursal;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -43,17 +44,19 @@ class CajaDineroService
             ->all();
     }
 
-    /** Efectivo que debe haber en la caja de ventas, con lo que entró y salió por movimientos. */
+    /** Efectivo que debe haber en la caja de ventas, con lo que entró y salió por movimientos y pagos a proveedores. */
     public function resumenCaja(Caja $caja): array
     {
         $sumar = fn (string $columna) => round((float) MovimientoCaja::whereNull('cancelado_at')->where($columna, $caja->id)->sum('monto'), 2);
         $entradas = $sumar('destino_caja_id');
         $salidas  = $sumar('origen_caja_id');
+        $pagos    = round((float) PagoProveedor::where('caja_id', $caja->id)->sum('monto'), 2);
 
         return [
             'entradas_movimientos' => $entradas,
             'salidas_movimientos'  => $salidas,
-            'efectivo_esperado'    => round((float) $caja->fondo_inicial + (float) $caja->total_efectivo + $entradas - $salidas, 2),
+            'pagos_proveedores'    => $pagos,
+            'efectivo_esperado'    => round((float) $caja->fondo_inicial + (float) $caja->total_efectivo + $entradas - $salidas - $pagos, 2),
         ];
     }
 

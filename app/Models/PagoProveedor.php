@@ -10,10 +10,10 @@ class PagoProveedor extends Model
     protected $table = 'pagos_proveedores';
 
     protected $fillable = [
-        'empresa_id', 'sucursal_id', 'proveedor_id', 'concepto', 'monto', 'metodo_pago', 'referencia', 'notas', 'user_id',
+        'empresa_id', 'sucursal_id', 'proveedor_id', 'concepto', 'monto', 'metodo_pago', 'referencia', 'notas', 'user_id', 'caja_id', 'fuera_de_caja',
     ];
 
-    protected $casts = ['monto' => 'decimal:2'];
+    protected $casts = ['monto' => 'decimal:2', 'fuera_de_caja' => 'boolean'];
 
     protected static function booted(): void
     {
@@ -36,6 +36,12 @@ class PagoProveedor extends Model
     public function proveedor()
     {
         return $this->belongsTo(Proveedor::class);
+    }
+
+    /** Turno del que salió el efectivo. */
+    public function caja()
+    {
+        return $this->belongsTo(Caja::class);
     }
 
     public function usuario()

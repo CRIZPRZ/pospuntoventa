@@ -23,6 +23,23 @@ const SUCURSAL_SECTIONS = ['pos', 'impresion', 'ticket', 'notificaciones', 'nomb
 
 class ConfiguracionController extends Controller
 {
+    /**
+     * Lo que recibe quien no tiene `gestionar configuracion`: lo necesario para vender, imprimir y ver el
+     * logo. Lista cerrada a propósito: la configuración guarda contraseñas (SMTP) y llaves de facturación.
+     * true = sección completa.
+     */
+    private const PUBLICA = [
+        'nombre_comercial' => true,
+        'pos'              => true,
+        'impresion'        => true,
+        'ticket'           => true,
+        'loyalty'          => true,
+        'inventario'       => true,
+        'empresa'          => ['nombre', 'rfc', 'direccion', 'telefono', 'email', 'sitio_web', 'logo_url'],
+        'facturacion'      => ['activa', 'pac', 'lista', 'csd_subido'],
+        'whatsapp'         => ['provider', 'status', 'scope_mode', 'auto_send_ticket', 'auto_send_quote', 'auto_send_order_ready', 'auto_send_invoice', 'auto_send_payment_reminder'],
+    ];
+
     use EnviaCorreosTrait;
 
     // ── IDs ──────────────────────────────────────────────────────────────────
@@ -51,12 +68,20 @@ class ConfiguracionController extends Controller
 
     // ── Endpoints ────────────────────────────────────────────────────────────
 
-    public function show(): \Illuminate\Http\JsonResponse
+    public function show(Request $request): \Illuminate\Http\JsonResponse
     {
         $config = $this->mergedConfig();
         $config = $this->attachWhatsAppConfig($config);
         $config = $this->attachFacturacionEstado($config);
         $config['empresa']['logo_url'] = $this->logoUrl();
+
+        if (! $request->user()->can('gestionar configuracion')) {
+            $publica = [];
+            foreach (array_intersect_key(self::PUBLICA, $config) as $seccion => $campos) {
+                $publica[$seccion] = $campos === true ? $config[$seccion] : array_intersect_key((array) $config[$seccion], array_flip($campos));
+            }
+            $config = $publica;
+        }
 
         return response()->json($config);
     }

@@ -17,7 +17,7 @@ class Venta extends Model
     protected $fillable = [
         'empresa_id', 'sucursal_id', 'folio', 'ticket_token', 'user_id', 'caja_id', 'cliente_id',
         'subtotal', 'descuento', 'impuesto', 'total',
-        'tipo_pago', 'estado', 'cancelada_por', 'notas',
+        'tipo_pago', 'estado', 'cancelada_por', 'cancelada_at', 'notas',
         'cfdi_uuid', 'cfdi_pac_id', 'cfdi_pac', 'cfdi_xml', 'cfdi_status', 'cfdi_receptor',
         'puntos_ganados', 'puntos_canjeados',
         'capturada_at', 'stock_descontado', 'devolucion_de_id',
@@ -32,6 +32,7 @@ class Venta extends Model
         'puntos_ganados'   => 'integer',
         'puntos_canjeados' => 'integer',
         'capturada_at'     => 'datetime',
+        'cancelada_at'     => 'datetime',
         'stock_descontado' => 'boolean',
     ];
 

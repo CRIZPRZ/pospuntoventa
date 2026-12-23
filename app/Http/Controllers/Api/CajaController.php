@@ -336,6 +336,7 @@ class CajaController extends Controller
             'ventas_efectivo'  => (float) $caja->total_efectivo,
             'entradas'         => $resumen['entradas_movimientos'],
             'salidas'          => round($resumen['salidas_movimientos'] - $guardado, 2),
+            'pagos_proveedores' => $resumen['pagos_proveedores'],
             // Ventas que cambiaron ya cerrado el turno (p. ej. una cancelación).
             'cambios_despues'  => round($esperado - $resumen['efectivo_esperado'], 2),
             'esperado'         => round($esperado + $guardado, 2),

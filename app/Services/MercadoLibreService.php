@@ -346,6 +346,19 @@ class MercadoLibreService
         return true;
     }
 
+    /** Refleja en Mercado Libre la existencia de los productos ligados. Un fallo solo se registra: la mercancía ya entró. */
+    public function syncExistencias(array $productoIds): void
+    {
+        Producto::with('mercadoLibre')->whereIn('id', $productoIds)->whereHas('mercadoLibre')->get()
+            ->each(function (Producto $producto) {
+                try {
+                    $this->syncProductData($producto);
+                } catch (\Throwable $e) {
+                    Log::warning('No se pudo sincronizar con Mercado Libre tras una entrada', ['producto_id' => $producto->id, 'message' => $e->getMessage()]);
+                }
+            });
+    }
+
     public function syncProductData(Producto $producto): bool
     {
         $meliItem = ProductoMeli::where('producto_id', $producto->id)->first();
