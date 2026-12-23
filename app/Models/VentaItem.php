@@ -26,6 +26,12 @@ class VentaItem extends Model
         return $this->belongsTo(Venta::class);
     }
 
+    /** Lo que llevaba cada kit de esta partida: ["1 x Labial", …]; vacío si no es un kit. */
+    public function contenidoKit(): array
+    {
+        return array_map(fn ($c) => "{$c['cantidad']} x {$c['nombre']}", $this->componentes ?? []);
+    }
+
     /** Partidas de devolución de esta partida (cantidades negativas). */
     public function devueltos(): \Illuminate\Database\Eloquent\Relations\HasMany
     {

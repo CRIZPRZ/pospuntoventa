@@ -612,6 +612,9 @@ class VentaController extends Controller
             $subtotal = number_format($item->subtotal, 2);
 
             $printer->text("{$cantidad}x {$nombre}\n");
+            foreach ($item->contenidoKit() as $pieza) {
+                $printer->text("  {$pieza}\n");
+            }
             if ($ticket['mostrar_precio_unitario'] ?? true) {
                 $printer->text("  Precio: $" . $precio . "\n");
             }

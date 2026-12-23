@@ -7,6 +7,7 @@ use App\Models\Empresa;
 use App\Models\Producto;
 use App\Models\ProductoCambio;
 use App\Models\User;
+use App\Models\Venta;
 use App\Services\InventarioService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -90,6 +91,11 @@ class KitsTest extends TestCase
             ->assertJsonPath('items.0.costo_unitario', '55.00')->json();
         $this->assertSame([4, 2], $this->existencias());
         $this->assertDatabaseHas('inventario_movimientos', ['producto_id' => $this->labial->id, 'tipo' => 'venta', 'cantidad' => -6, 'nota' => 'En el kit Kit regalo']);
+
+        $registrada = Venta::with(['items', 'pagos', 'user', 'cliente'])->find($venta['id']);
+        $html = view('ticket.venta', ['venta' => $registrada, 'config' => [], 'empresa' => $this->empresa, 'logoUrl' => null, 'documentos' => []])->render();
+        $this->assertStringContainsString('2 x Labial', $html);
+        $this->assertSame(['2 x Labial', '1 x Rubor'], $registrada->items[0]->contenidoKit());
 
         // Cambiar el kit después no cambia lo que se regresa de esa venta.
         $this->putJson("/api/kits/{$id}", $this->datos(['componentes' => [['producto_id' => $this->rubor->id, 'cantidad' => 4]]]))->assertOk();

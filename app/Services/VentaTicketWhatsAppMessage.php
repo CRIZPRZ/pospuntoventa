@@ -17,7 +17,8 @@ class VentaTicketWhatsAppMessage
         $itemLines = $venta->items->take(5)->map(function ($item) {
             return '▸ ' . $item->nombre_producto . ' × ' . (int) $item->cantidad
                 . ' — $' . number_format((float) $item->subtotal, 2)
-                . ($item->promocion ? " _({$item->promocion})_" : '');
+                . ($item->promocion ? " _({$item->promocion})_" : '')
+                . implode('', array_map(fn ($pieza) => "\n   {$pieza}", $item->contenidoKit()));
         })->implode("\n");
 
         if ($venta->items->count() > 5) {

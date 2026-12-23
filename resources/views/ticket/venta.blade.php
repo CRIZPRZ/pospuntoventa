@@ -125,6 +125,7 @@
           <td>
             {{ $item->nombre_producto }}<br>
             <span class="qty">{{ (int)$item->cantidad }} × ${{ number_format((float)$item->precio_unitario,2) }}</span>
+            @foreach($item->contenidoKit() as $pieza)<br><span class="qty">&nbsp;&nbsp;{{ $pieza }}</span>@endforeach
             @if($item->promocion && (float)$item->descuento > 0)<br><span class="qty">{{ $item->promocion }}: −${{ number_format((float)$item->descuento,2) }}</span>@endif
           </td>
           <td class="right">${{ number_format((float)$item->subtotal,2) }}</td>

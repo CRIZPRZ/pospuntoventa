@@ -664,3 +664,4 @@ php artisan migrate --force
 - `POST /api/kits`, `PUT /api/kits/{id}` (`gestionar productos`). Listar, vender, etiquetas, promociones y eliminar: como cualquier producto. Mínimo 2 piezas, sin kits dentro de kits y con productos de la misma sucursal.
 - No se surten ni se ajustan (422). Pantallas que mueven existencias piden `GET /productos?kits=sin` (`solo` = únicamente kits). No se puede eliminar un producto que está en un kit. No se publican en Mercado Libre (ML ya tiene sus propios kits en `producto_meli_kits`, que son otra cosa).
 - Test: `tests/Feature/KitsTest.php`.
+- Tickets (vista, térmico por red y WhatsApp) listan lo que lleva cada kit con `VentaItem::contenidoKit()`; en el frontend, `escpos.js`, `printTicket.js` y el detalle de Ventas leen `item.componentes`. Un kit se devuelve completo, no por pieza.
