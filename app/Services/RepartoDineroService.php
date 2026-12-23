@@ -50,7 +50,7 @@ class RepartoDineroService
             'total'    => $total,
             'pagos_proveedores' => $proveedores,
             'disponible' => round(max(0, $total - $proveedores), 2),
-            'ventas'   => (clone $q)->count(),
+            'ventas'   => (clone $q)->whereNull('devolucion_de_id')->count(),
             'efectivo' => round((float) ($porMetodo['efectivo'] ?? 0), 2),
             'tarjeta'  => round((float) ($porMetodo['tarjeta'] ?? 0), 2),
             'credito'  => round((float) ($porMetodo['credito'] ?? 0), 2),

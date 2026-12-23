@@ -24,6 +24,7 @@ class HistorialProductoService
         'codigo_barras'     => ['Código de barras', 'texto'],
         'precio'            => ['Precio de venta', 'dinero'],
         'precio_mayoreo'    => ['Precio mayoreo', 'dinero'],
+        'mayoreo_desde'     => ['Mayoreo desde', 'minimo'],
         'precio_compra'     => ['Precio de compra', 'dinero'],
         'stock_minimo'      => ['Stock mínimo', 'minimo'],
         'unidad'            => ['Unidad', 'texto'],

@@ -29,6 +29,7 @@ class ImportacionProductosService
         'nombre'            => ['required', 'string', 'max:255'],
         'precio'            => ['nullable', 'numeric', 'min:0', 'max:99999999'],
         'precio_mayoreo'    => ['nullable', 'numeric', 'min:0', 'max:99999999'],
+        'mayoreo_desde'     => ['nullable', 'integer', 'min:0', 'max:9999', 'not_in:1'],
         'precio_compra'     => ['nullable', 'numeric', 'min:0', 'max:99999999'],
         'stock'             => ['nullable', 'integer', 'min:0', 'max:2000000000'],
         'stock_minimo'      => ['nullable', 'integer', 'min:0', 'max:2000000000'],
@@ -44,7 +45,7 @@ class ImportacionProductosService
     private const CATALOGOS = ['categoria' => Categoria::class, 'marca' => Marca::class, 'proveedor' => Proveedor::class];
 
     /** Campos que se comparan y restauran uno por uno (proveedores y stock van aparte). */
-    private const CAMPOS = ['nombre', 'codigo_barras', 'precio', 'precio_mayoreo', 'precio_compra', 'stock_minimo', 'categoria_id', 'marca_id', 'activo', 'atributos'];
+    private const CAMPOS = ['nombre', 'codigo_barras', 'precio', 'precio_mayoreo', 'mayoreo_desde', 'precio_compra', 'stock_minimo', 'categoria_id', 'marca_id', 'activo', 'atributos'];
 
     private array $porCodigo = [];
     private array $porCodigoSinCeros = [];
@@ -101,7 +102,7 @@ class ImportacionProductosService
     private function diferencias(Producto $p, array $item): array
     {
         $dif = [];
-        foreach (['nombre', ...self::DINERO, 'stock', 'stock_minimo'] as $campo) {
+        foreach (['nombre', ...self::DINERO, 'mayoreo_desde', 'stock', 'stock_minimo'] as $campo) {
             if (!isset($item[$campo])) {
                 continue;
             }
@@ -177,7 +178,7 @@ class ImportacionProductosService
         $antes = $producto ? $this->foto($producto) : null;
         $stockAntes = (int) $producto?->stock;
 
-        $data = array_intersect_key($item, array_flip(['nombre', ...self::DINERO, 'stock', 'stock_minimo']));
+        $data = array_intersect_key($item, array_flip(['nombre', ...self::DINERO, 'mayoreo_desde', 'stock', 'stock_minimo']));
         // El código guardado manda (Excel puede traerlo sin ceros a la izquierda); solo se pone si faltaba.
         if (isset($item['codigo_barras']) && !$producto?->codigo_barras) {
             $data['codigo_barras'] = $item['codigo_barras'];
@@ -349,7 +350,7 @@ class ImportacionProductosService
             $foto[$campo] = match (true) {
                 $valor === null => null,
                 in_array($campo, self::DINERO, true) => number_format((float) $valor, 2, '.', ''),
-                in_array($campo, ['stock_minimo', 'categoria_id', 'marca_id'], true) => (int) $valor,
+                in_array($campo, ['stock_minimo', 'mayoreo_desde', 'categoria_id', 'marca_id'], true) => (int) $valor,
                 default => $valor,
             };
         }

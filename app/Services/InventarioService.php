@@ -41,6 +41,16 @@ class InventarioService
         return $minimo > 0 ? $minimo : self::STOCK_MINIMO_DEFAULT;
     }
 
+    /** `config.inventario.mayoreo_desde` del negocio; null = no usa un mínimo general de mayoreo. */
+    public static function mayoreoGeneral(): ?int
+    {
+        $empresaId = app()->bound('tenant_id') ? app('tenant_id') : null;
+        $config = $empresaId ? (Cache::get('ventas_configuracion_' . $empresaId)
+            ?? Configuracion::where('empresa_id', $empresaId)->first()?->config) : null;
+
+        return ((int) ($config['inventario']['mayoreo_desde'] ?? 0)) ?: null;
+    }
+
     /** @var array<int, array<string, mixed>> */
     private static array $contexto = [];
 

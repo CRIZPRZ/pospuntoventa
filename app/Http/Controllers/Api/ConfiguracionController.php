@@ -78,6 +78,8 @@ class ConfiguracionController extends Controller
             'nombre_comercial' => ['nullable', 'string', 'max:150'],
             'inventario'              => ['nullable', 'array'],
             'inventario.stock_minimo' => ['sometimes', 'integer', 'min:1', 'max:9999'],
+            // Vacío = el negocio no usa un mínimo general de mayoreo.
+            'inventario.mayoreo_desde' => ['sometimes', 'nullable', 'integer', 'min:2', 'max:9999'],
             'loyalty'          => ['nullable', 'array'],
             'loyalty.activo'          => ['sometimes', 'boolean'],
             'loyalty.modo'            => ['sometimes', Rule::in(['total', 'producto'])],

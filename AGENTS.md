@@ -611,3 +611,32 @@ php artisan migrate --force
 - WhatsApp se abre con `wa.me` (el usuario elige el contacto): no usa el módulo WhatsApp ni la sesión QR.
 - Test: `tests/Feature/CorteCompartidoTest.php`.
 - PDF: `GET /api/cortes-compartidos/{token}/pdf` (público, vista `resources/views/cortes/pdf.blade.php`, DomPDF, carta). Sale de la misma copia guardada. Un campo nuevo del corte se agrega también ahí.
+
+## Devoluciones y cambios de piezas (2026-12-23)
+- Una devolución es una **venta en negativo**: fila en `ventas` con `devolucion_de_id`, folio `D-…` (consecutivo propio), y partidas, pagos y total negativos; `venta_items.origen_item_id` apunta a la partida devuelta. Lleva la fecha en que ocurre: resta en el corte, reportes, metas y reparto de ese día y no cambia días pasados. La venta original no se modifica.
+- **Regla**: las SUMAS sobre ventas/partidas/pagos ya la restan solas; todo lo que CUENTE ventas debe filtrar `whereNull('devolucion_de_id')`. Código que lea `cantidad` o `total` debe aceptar negativos.
+- Lógica en `DevolucionService`: `calcular()` (también la vista previa) y `registrar()` (bloquea la venta). Regresa lo que se pagó, con descuentos y canje de puntos prorrateados sobre lo devuelto acumulado (pieza por pieza suma lo mismo que todo junto). En crédito primero baja la deuda de esa venta y solo regresa lo ya abonado. Ajusta puntos ganados y canjeados.
+- Sale de la caja ABIERTA de quien devuelve, no de la caja de la venta. Efectivo exige caja abierta y saldo suficiente. `cambio: true` no exige saldo: el dinero se toma a cuenta en la venta nueva. `tarjeta` solo si la venta se pagó con tarjeta (la devolución en la terminal se hace aparte).
+- `regresar_stock: false` por partida para piezas dañadas. Kardex: tipo `devolucion`.
+- Rutas (`can:cancelar ventas`): `POST /ventas/{id}/devolucion` y `/devolucion/previa`. Una venta con devoluciones no se cancela, y una devolución tampoco. Las ventas creadas desde cotización (sin pagos) no se devuelven.
+- Venta facturada: hay que cancelar antes el CFDI. Después se factura solo lo que quedó (`buildNormalizedInvoice` resta lo devuelto); el UUID cancelado queda en `notas` y en Fiscor la referencia es `venta-{id}-d{n}`.
+- Reportes `por_pago`: las ventas mixtas se reparten por sus pagos (antes no aparecían en ningún método).
+- Test: `tests/Feature/DevolucionTest.php`.
+
+## Precio de mayoreo por cantidad (2026-12-23)
+- Opcional. Aplica si el producto tiene `precio_mayoreo` menor a `precio` y hay un mínimo de piezas: `productos.mayoreo_desde` (vacío/0 = usar el general) o `config.inventario.mayoreo_desde` del negocio (null = no lo usa). Sin mínimo no cambia nada: muchos productos importados ya traen `precio_mayoreo` sin que el negocio lo use.
+- `GET /productos` y `agregar-stock` devuelven `mayoreo_minimo` ya calculado (`Producto::mayoreoMinimo()`), null si no aplica. El frontend no debe leer la configuración para esto: el cajero no tiene permiso y recibe 403.
+- El precio lo elige el POS por renglón (mismo producto) y llega como `precio_unitario`. Una devolución regresa lo que se pagó; no recalcula el precio de las piezas que se quedan.
+- Test: `tests/Feature/MayoreoTest.php`.
+
+## Pago mixto: efectivo + tarjeta (2026-12-23)
+- `POST /api/ventas` con `tipo_pago=mixto` exige `pagos` con una parte en efectivo y otra con tarjeta que sumen exactamente el total (422 si no). El crédito no entra en un mixto. El efectivo se guarda primero: los tickets ponen ahí el cambio.
+- **Bug resuelto**: `actualizarCaja()` sumaba todo el mixto a `cajas.total_efectivo` (y así lo restaba al cancelar). Ahora reparte por `pagos`. Para totales por método usar siempre `pagos`, no `ventas.tipo_pago`.
+- CFDI de una venta mixta: forma de pago del método con mayor monto, en todos los PAC (antes salía `99`).
+- Reportes con filtro de categoría/marca: las partidas de una mixta se reparten en proporción a sus pagos.
+- Devolución: a la tarjeta no se regresa más de lo que se cobró con ella (`puede_tarjeta` en la vista previa); si no alcanza, va en efectivo.
+- Test: `DevolucionTest::test_pago_mixto_va_a_cada_metodo_y_se_devuelve_o_cancela`.
+
+## Primeros pasos y meta del periodo (2026-12-23)
+- `GET /api/primeros-pasos` (solo `auth`, `PrimerosPasosController`): cada paso de "Configura tu negocio" según lo que existe en el negocio (datos o logo, producto, alguna caja aunque esté cerrada, venta, más de un usuario). **Bug resuelto**: vivía solo en `localStorage`, así que en otro navegador o equipo salía pendiente lo ya hecho.
+- `meta` de `GET /reportes/general` trae `base` (`semanal` | `diaria` | `proporcional`), `monto_base` y `dias`, para explicar en pantalla de dónde sale la cifra. La regla no cambió: 7 días = meta semanal; otro periodo = meta diaria × días.

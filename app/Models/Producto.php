@@ -17,10 +17,18 @@ class Producto extends Model
 
     protected $fillable = [
         'empresa_id', 'sucursal_id', 'categoria_id', 'marca_id', 'proveedor_id', 'nombre', 'descripcion', 'codigo',
-        'codigo_barras', 'precio', 'precio_mayoreo', 'precio_compra', 'stock', 'stock_minimo', 'unidad',
+        'codigo_barras', 'precio', 'precio_mayoreo', 'mayoreo_desde', 'precio_compra', 'stock', 'stock_minimo', 'unidad',
         'imagen', 'imagenes', 'activo', 'disponible_ml', 'control_stock',
         'puntos_por_unidad', 'atributos',
     ];
+
+    /** Piezas desde las que se cobra mayoreo (propio o general del negocio); null = no aplica. */
+    public function mayoreoMinimo(?int $general): ?int
+    {
+        $mayoreo = (float) $this->precio_mayoreo;
+
+        return $mayoreo > 0 && $mayoreo < (float) $this->precio ? ($this->mayoreo_desde ?: $general) : null;
+    }
 
     protected $casts = [
         'precio'            => 'decimal:2',
@@ -28,6 +36,7 @@ class Producto extends Model
         'activo'            => 'boolean',
         'control_stock'     => 'boolean',
         'puntos_por_unidad' => 'integer',
+        'mayoreo_desde'     => 'integer',
         // Campos personalizados del negocio: {id de campos_producto: valor}.
         'atributos'         => 'array',
     ];

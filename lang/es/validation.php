@@ -190,6 +190,7 @@ return [
         'razon_social' => 'razón social',
         'precio' => 'precio',
         'precio_compra' => 'precio de compra',
+        'mayoreo_desde' => 'mayoreo desde',
         'precio_mayoreo' => 'precio de mayoreo',
         'precio_unitario' => 'precio unitario',
         'stock' => 'stock',

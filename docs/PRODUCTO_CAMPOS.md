@@ -126,3 +126,17 @@ Mercado Libre (sus atributos dependen de la categoría de ML), kardex y reportes
 
 No aplica: alta rápida (`CreateProductoModal`: un proveedor; los demás se agregan desde Productos), cortes (solo el principal,
 para no duplicar la venta), reportes y kardex (no filtran por proveedor), Mercado Libre.
+
+## 9. Mayoreo por cantidad (2026-12-23)
+
+`productos.precio_mayoreo` + `productos.mayoreo_desde` (vacío = `config.inventario.mayoreo_desde`).
+
+| Qué | Dónde |
+|---|---|
+| Regla y valor calculado `mayoreo_minimo` | `Producto::mayoreoMinimo()`, `InventarioService::mayoreoGeneral()`, `ProductoController::index` / `agregarStock` |
+| Guardar, importar, historial | `ProductoController::validated`, `ImportacionProductosService`, `HistorialProductoService::CAMPOS` |
+| Frontend | `utils/mayoreo.js`, `cartStore.js`, `POS.jsx`, `VerificadorPreciosModal.jsx`, `ProductoModal.jsx`, `schemas.js`, `ImportarExcelModal.jsx`, `VistaPreviaImportacion.jsx`, `Configuracion.jsx` |
+| Tests | `tests/Feature/MayoreoTest.php` |
+
+No aplica: alta rápida y ticket con IA (no capturan mayoreo; usan el mínimo general), exportar Excel (es lista de surtido, no
+trae precio de mayoreo), Mercado Libre (un solo precio), kardex y reportes (usan lo cobrado).

@@ -148,7 +148,7 @@ class CortesController extends Controller
             'id'         => null,
             'fecha'      => $fecha,
             'hora'       => now()->format('h:i A'),
-            'num_ventas' => $ventas->count(),
+            'num_ventas' => $ventas->whereNull('devolucion_de_id')->count(),
             'cajero'     => $cajeroNombre,
             'caja'       => $caja->nombre ?? 'Caja Principal',
             'entradas_efectivo' => [
@@ -215,7 +215,7 @@ class CortesController extends Controller
 
         $ventas = $scope(DB::table('ventas'), 'ventas')
             ->whereBetween('ventas.created_at', $rango)->where('ventas.estado', '!=', 'cancelada')
-            ->selectRaw($dia('ventas.created_at').' as fecha, COUNT(*) as n')
+            ->selectRaw($dia('ventas.created_at').' as fecha, COUNT(CASE WHEN devolucion_de_id IS NULL THEN 1 END) as n')
             ->groupBy('fecha')->pluck('n', 'fecha');
 
         $pagos = $scope(DB::table('pagos')->join('ventas', 'ventas.id', '=', 'pagos.venta_id'), 'ventas')

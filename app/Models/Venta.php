@@ -20,7 +20,7 @@ class Venta extends Model
         'tipo_pago', 'estado', 'cancelada_por', 'notas',
         'cfdi_uuid', 'cfdi_pac_id', 'cfdi_pac', 'cfdi_xml', 'cfdi_status', 'cfdi_receptor',
         'puntos_ganados', 'puntos_canjeados',
-        'capturada_at', 'stock_descontado',
+        'capturada_at', 'stock_descontado', 'devolucion_de_id',
     ];
 
     protected $casts = [
@@ -52,8 +52,10 @@ class Venta extends Model
             $count = static::withoutGlobalScope('tenant')
                 ->withTrashed()
                 ->where('empresa_id', $empresaId)
+                // Ventas (V-) y devoluciones (D-) llevan cada una su consecutivo.
+                ->whereNull('devolucion_de_id', 'and', $model->devolucion_de_id !== null)
                 ->count();
-            $model->folio = 'V-' . str_pad($count + 1, 6, '0', STR_PAD_LEFT);
+            $model->folio = ($model->devolucion_de_id ? 'D-' : 'V-') . str_pad($count + 1, 6, '0', STR_PAD_LEFT);
             $model->ticket_token = Str::random(48);
         });
     }
@@ -91,6 +93,18 @@ class Venta extends Model
     public function cliente(): BelongsTo
     {
         return $this->belongsTo(Cliente::class);
+    }
+
+    /** Devoluciones de esta venta (ventas en negativo). */
+    public function devoluciones(): HasMany
+    {
+        return $this->hasMany(Venta::class, 'devolucion_de_id');
+    }
+
+    /** Venta original, si esta es una devolución. */
+    public function devolucionDe(): BelongsTo
+    {
+        return $this->belongsTo(Venta::class, 'devolucion_de_id');
     }
 
     public function abonos(): HasMany

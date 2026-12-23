@@ -254,7 +254,32 @@ class RepartoDineroTest extends TestCase
         $this->getJson("/api/reportes/general?fecha_inicio={$desde}&fecha_fin={$hoy}")->assertOk()
             ->assertJsonPath('meta.meta', 3000)   // 3 días × 1000
             ->assertJsonPath('meta.vendido', 1500)
-            ->assertJsonPath('meta.falta', 1500);
+            ->assertJsonPath('meta.falta', 1500)
+            ->assertJsonPath('meta.base', 'diaria')->assertJsonPath('meta.dias', 3);
+
+        // De lunes a domingo usa la meta semanal, aunque la semana no haya terminado.
+        $this->putJson('/api/configuracion', ['pos' => ['meta_diaria' => 1000, 'meta_semanal' => 6000]])->assertOk();
+        $lunes = \Carbon\Carbon::parse($hoy)->startOfWeek(\Carbon\Carbon::MONDAY);
+        $this->getJson("/api/reportes/general?fecha_inicio={$lunes->toDateString()}&fecha_fin={$lunes->copy()->addDays(6)->toDateString()}")
+            ->assertOk()->assertJsonPath('meta.meta', 6000)->assertJsonPath('meta.base', 'semanal')->assertJsonPath('meta.vendido', 1500);
+    }
+
+    public function test_primeros_pasos_salen_de_lo_que_existe_en_el_negocio(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('public');
+        // Otro negocio con usuarios y ventas no debe contar.
+        $otra = Empresa::query()->create(['nombre' => 'Otra', 'slug' => 'otra-pasos', 'email' => 'otra-pasos@example.test', 'plan_estado' => 'trial', 'plan_vigente_hasta' => now()->addDays(10)]);
+        User::query()->create(['name' => 'X', 'email' => 'x-pasos@example.test', 'password' => 'secret123', 'empresa_id' => $otra->id]);
+        $this->getJson('/api/primeros-pasos')->assertOk()
+            ->assertExactJson(['data' => ['empresa' => false, 'producto' => false, 'caja' => false, 'venta' => false, 'equipo' => false]]);
+
+        $this->putJson('/api/configuracion', ['empresa' => ['telefono' => '5512345678']])->assertOk();
+        \App\Models\Producto::query()->create(['empresa_id' => $this->empresa->id, 'nombre' => 'P', 'precio' => 1, 'stock' => 1]);
+        \App\Models\Caja::query()->create(['empresa_id' => $this->empresa->id, 'sucursal_id' => $this->sucursal->id, 'user_id' => $this->user->id, 'fondo_inicial' => 0, 'estado' => 'cerrada', 'abierta_at' => now()]);
+        $this->venta(10);
+        User::query()->create(['name' => 'Caj', 'email' => 'caj-pasos@example.test', 'password' => 'secret123', 'empresa_id' => $this->empresa->id]);
+        $this->getJson('/api/primeros-pasos')->assertOk()
+            ->assertExactJson(['data' => ['empresa' => true, 'producto' => true, 'caja' => true, 'venta' => true, 'equipo' => true]]);
     }
 
     public function test_sin_meta_configurada_avance_es_null(): void

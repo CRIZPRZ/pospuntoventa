@@ -74,7 +74,7 @@ class ReportesController extends Controller
             ->when($catIds !== null, fn ($q) => $q->whereIn('producto_id', $catIds))
             ->get();
 
-        $totalVentas    = $ventas->count();
+        $totalVentas    = $ventas->whereNull('devolucion_de_id')->count(); // las devoluciones restan dinero, no son ventas
         $numCanceladas  = $ventasCanceladas->count();
         $unidadesVendidas = (int) $items->sum('cantidad');
 
@@ -97,14 +97,28 @@ class ReportesController extends Controller
 
         if ($catIds !== null) {
             $tipoPorVenta = $ventas->pluck('tipo_pago', 'id');
-            $porTipo = fn ($tipo) => $items->filter(fn ($i) => ($tipoPorVenta[$i->venta_id] ?? null) === $tipo)->sum('subtotal');
+            // Partidas de una venta mixta: en proporción a lo que se pagó con cada método.
+            $mixtas = \App\Models\Pago::whereIn('venta_id', $ventas->where('tipo_pago', 'mixto')->pluck('id'))->get()->groupBy('venta_id');
+            $parte = function (int $ventaId, string $tipo) use ($tipoPorVenta, $mixtas) {
+                if (($tipoPorVenta[$ventaId] ?? null) !== 'mixto') {
+                    return ($tipoPorVenta[$ventaId] ?? null) === $tipo ? 1 : 0;
+                }
+                $pagos = $mixtas->get($ventaId) ?? collect();
+                $suma = (float) $pagos->sum('monto');
+
+                return $suma != 0 ? (float) $pagos->where('metodo', $tipo)->sum('monto') / $suma : 0;
+            };
+            $porTipo = fn ($tipo) => round($items->sum(fn ($i) => (float) $i->subtotal * $parte($i->venta_id, $tipo)), 2);
             $ventasEfectivo = $porTipo('efectivo');
             $ventasTarjeta  = $porTipo('tarjeta');
             $ventasCredito  = $porTipo('credito');
         } else {
-            $ventasEfectivo = $ventas->where('tipo_pago', 'efectivo')->sum('total');
-            $ventasTarjeta  = $ventas->where('tipo_pago', 'tarjeta')->sum('total');
-            $ventasCredito  = $ventas->where('tipo_pago', 'credito')->sum('total');
+            // Las mixtas se reparten por sus pagos; antes no aparecían en ningún método.
+            $mixtas = \App\Models\Pago::whereIn('venta_id', $ventas->where('tipo_pago', 'mixto')->pluck('id'))->get();
+            $porMetodo = fn ($m) => $ventas->where('tipo_pago', $m)->sum('total') + $mixtas->where('metodo', $m)->sum('monto');
+            $ventasEfectivo = $porMetodo('efectivo');
+            $ventasTarjeta  = $porMetodo('tarjeta');
+            $ventasCredito  = $porMetodo('credito');
         }
 
         $productos = Producto::where('activo', true)
@@ -223,7 +237,7 @@ class ReportesController extends Controller
                   ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
             })
             ->when($catIds !== null, fn ($q) => $q->whereIn('producto_id', $catIds))
-            ->selectRaw(Fechas::sqlDia(self::FECHA_VENTA).' as fecha, COUNT(DISTINCT venta_id) as total, SUM(subtotal) as monto, SUM(cantidad) as unidades')
+            ->selectRaw(Fechas::sqlDia(self::FECHA_VENTA).' as fecha, COUNT(DISTINCT CASE WHEN origen_item_id IS NULL THEN venta_id END) as total, SUM(subtotal) as monto, SUM(cantidad) as unidades')
             ->groupBy('fecha')
             ->orderBy('fecha')
             ->get();

@@ -113,7 +113,11 @@ class ProductoController extends Controller
             $query->reorder()->orderBy($orden[0], $orden[1])->orderByDesc('id');
         }
 
-        return response()->json($query->paginate($request->integer('per_page', 50)));
+        // El mínimo de mayoreo va calculado: el cajero no puede leer la configuración del negocio.
+        $general = InventarioService::mayoreoGeneral();
+
+        return response()->json($query->paginate($request->integer('per_page', 50))
+            ->through(fn (Producto $p) => $p->setAttribute('mayoreo_minimo', $p->mayoreoMinimo($general))));
     }
 
     public function store(Request $request)
@@ -215,7 +219,7 @@ class ProductoController extends Controller
             }
         }
 
-        return response()->json($producto);
+        return response()->json($producto->setAttribute('mayoreo_minimo', $producto->mayoreoMinimo(InventarioService::mayoreoGeneral())));
     }
 
     public function destroy(Producto $producto)
@@ -332,6 +336,7 @@ class ProductoController extends Controller
             'proveedores.*.costo' => ['nullable', 'numeric', 'min:0', 'max:99999999'],
             'precio' => ['required', 'numeric', 'min:0'],
             'precio_mayoreo' => ['nullable', 'numeric', 'min:0'],
+            'mayoreo_desde' => ['nullable', 'integer', 'min:0', 'max:9999', 'not_in:1'],
             'precio_compra' => ['nullable', 'numeric', 'min:0'],
             // Al editar solo hace falta si cambia: así no se pisa lo que se vendió con el formulario abierto.
             'stock' => [$producto ? 'sometimes' : 'required', 'required', 'integer', 'min:0'],

@@ -414,7 +414,12 @@ class FacturacionController extends Controller
 
     public function facturar(Request $request, Venta $venta)
     {
-        if ($venta->cfdi_uuid) {
+        if ($venta->devolucion_de_id) {
+            return response()->json(['message' => 'Una devolución no se factura.'], 422);
+        }
+        // Con devoluciones se puede volver a facturar lo que quedó, si el CFDI anterior ya se canceló.
+        $refacturar = $venta->cfdi_status === 'cancelado' && $venta->devoluciones()->exists();
+        if ($venta->cfdi_uuid && ! $refacturar) {
             return response()->json(['message' => 'Esta venta ya tiene CFDI', 'cfdi_uuid' => $venta->cfdi_uuid], 422);
         }
         if ($venta->cfdi_status === \App\Services\Pac\FiscorPac::EN_PROCESO) {
@@ -525,7 +530,10 @@ class FacturacionController extends Controller
 
             if ($esFiscor) {
                 $invoice['forma_pago']         = $this->formaPagoFiscor($venta);
-                $invoice['referencia_externa'] = 'venta-' . $venta->id;
+                // Con devoluciones es otra factura: Fiscor no acepta dos con la misma referencia. Se cuenta
+                // por devolución para que un reintento siga usando la misma.
+                $numDevoluciones = $venta->devoluciones()->count();
+                $invoice['referencia_externa'] = 'venta-' . $venta->id . ($numDevoluciones ? "-d{$numDevoluciones}" : '');
                 $invoice['fecha_pago']         = $venta->created_at?->toIso8601String();
                 $invoice['email']              = $emailDestinatario;
             }
@@ -550,6 +558,11 @@ class FacturacionController extends Controller
             $clienteIdReceptor = $receptor['cliente_id'] ?? null;
             if ($clienteIdReceptor && !$venta->cliente_id) {
                 $updateData['cliente_id'] = (int) $clienteIdReceptor;
+            }
+
+            if ($refacturar) {
+                // El UUID cancelado se reemplaza: dejar constancia.
+                $updateData['notas'] = trim($venta->notas . "\nCFDI cancelado: {$venta->cfdi_uuid}");
             }
 
             $venta->update($updateData);
@@ -819,10 +832,19 @@ class FacturacionController extends Controller
         // El CFDI debe sumar lo cobrado: usar el importe de cada partida (ya con su
         // descuento de línea) y repartir el descuento a nivel venta (ej. puntos).
         // Antes se usaba precio_unitario de lista y el CFDI salía por más de venta.total.
-        $partidas = $venta->items->values();
+        // Lo devuelto no se factura (sus cantidades e importes son negativos).
+        $devoluciones = $venta->devoluciones()->with('items')->get();
+        $devueltos = $devoluciones->flatMap->items->groupBy('origen_item_id');
+        $partidas = $venta->items->map(function ($item) use ($devueltos) {
+            $neto = clone $item;
+            $neto->cantidad += (int) $devueltos->get($item->id)?->sum('cantidad');
+            $neto->subtotal = round((float) $item->subtotal + (float) $devueltos->get($item->id)?->sum('subtotal'), 2);
+
+            return $neto;
+        })->values();
         $importes = \App\Support\ProrrateoDescuento::repartir(
             $partidas->map(fn ($item) => (float) $item->subtotal)->all(),
-            (float) $venta->total - (float) $venta->impuesto
+            (float) $venta->total + (float) $devoluciones->sum('total') - (float) $venta->impuesto - (float) $devoluciones->sum('impuesto')
         );
 
         $items = $partidas->map(function ($item, $i) use ($importes) {
@@ -859,7 +881,7 @@ class FacturacionController extends Controller
             // Folio de la venta: CFDI Express lo imprime como folio visible y es estable
             // entre reintentos (la idempotencia depende de que el cuerpo no cambie).
             'referencia'  => $venta->folio,
-            'forma_pago'  => $this->mapFormaPago($venta->tipo_pago),
+            'forma_pago'  => $venta->tipo_pago === 'mixto' ? $this->formaPagoFiscor($venta) : $this->mapFormaPago($venta->tipo_pago), // mixto: el método con mayor monto (regla del SAT)
             'metodo_pago' => 'PUE',
             'tasa_iva'    => $tasaIva,
             'emisor'      => [

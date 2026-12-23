@@ -15,7 +15,7 @@ class InventarioMovimiento extends Model
 {
     public const UPDATED_AT = null;
 
-    public const TIPOS = ['inicial', 'venta', 'cancelacion', 'entrada', 'ajuste', 'importacion', 'mercado_libre'];
+    public const TIPOS = ['inicial', 'venta', 'cancelacion', 'devolucion', 'entrada', 'ajuste', 'importacion', 'mercado_libre'];
 
     protected $table = 'inventario_movimientos';
 

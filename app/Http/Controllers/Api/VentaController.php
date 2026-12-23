@@ -8,6 +8,7 @@ use App\Models\Caja;
 use App\Models\Producto;
 use App\Models\Venta;
 use App\Http\Controllers\Controller;
+use App\Services\DevolucionService;
 use App\Services\InventarioService;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use Illuminate\Http\Request;
@@ -25,7 +26,7 @@ class VentaController extends Controller
     public function index(Request $request)
     {
         $query = $this->applySucursalScope(
-            Venta::with(['user', 'cliente', 'canceladoPor'])->withCount('items')->latest()->latest('id')
+            Venta::with(['user', 'cliente', 'canceladoPor', 'devolucionDe:id,folio'])->withCount('items')->withSum('devoluciones', 'total')->latest()->latest('id')
         );
 
         if ($request->filled('q')) {
@@ -62,7 +63,7 @@ class VentaController extends Controller
 
         // Totales de TODO el filtro (no solo de la página), sin ventas canceladas.
         $resumen = $query->clone()->toBase()->where('estado', '!=', 'cancelada')
-            ->reorder()->select([])->selectRaw('COUNT(*) as ventas, COALESCE(SUM(total), 0) as monto')->first();
+            ->reorder()->select([])->selectRaw('COUNT(CASE WHEN devolucion_de_id IS NULL THEN 1 END) as ventas, COALESCE(SUM(total), 0) as monto')->first();
 
         return response()->json($query->paginate($request->integer('per_page', 50))->toArray() + [
             'resumen' => ['ventas' => (int) $resumen->ventas, 'monto' => round((float) $resumen->monto, 2)],
@@ -234,8 +235,12 @@ class VentaController extends Controller
                 }
             }
 
+            if ($data['tipo_pago'] === 'mixto') {
+                $data['pagos'] = $this->pagosMixtos($data['pagos'] ?? [], $total);
+            }
+
             $pagos = $data['pagos'] ?? [[
-                'metodo' => $data['tipo_pago'] === 'mixto' ? 'efectivo' : $data['tipo_pago'],
+                'metodo' => $data['tipo_pago'],
                 'monto' => $total,
                 'cambio' => 0,
             ]];
@@ -268,7 +273,7 @@ class VentaController extends Controller
             $venta->update(['puntos_ganados' => $puntosGanados, 'puntos_canjeados' => $puntosCanjeados]);
 
             if ($caja) {
-                $this->actualizarCaja($caja, $data['tipo_pago'], $total);
+                $this->actualizarCaja($caja, $venta, 1);
             }
 
             return $venta->load(['user', 'cliente', 'items.producto', 'pagos']);
@@ -284,13 +289,58 @@ class VentaController extends Controller
 
     public function show(Venta $venta)
     {
-        return response()->json($venta->load(['user', 'cliente', 'items.producto', 'pagos', 'abonos', 'canceladoPor']));
+        return response()->json($venta->load([
+            'user', 'cliente', 'items.producto', 'pagos', 'abonos', 'canceladoPor', 'devolucionDe:id,folio', 'devoluciones',
+            'items' => fn ($q) => $q->withSum('devueltos', 'cantidad'),
+        ]));
+    }
+
+    /** Cuánto se regresaría por esas piezas; no guarda nada. */
+    public function devolucionPrevia(Venta $venta, Request $request, DevolucionService $devoluciones)
+    {
+        $data = $this->validarDevolucion($request);
+        $calculo = $devoluciones->calcular($venta, collect($data['items'])->pluck('cantidad', 'id')->map(fn ($n) => (int) $n)->all());
+        unset($calculo['lineas']);
+
+        return response()->json($calculo);
+    }
+
+    /** Devuelve piezas de una venta (ver DevolucionService). */
+    public function devolver(Venta $venta, Request $request, DevolucionService $devoluciones)
+    {
+        $data = $this->validarDevolucion($request);
+        $devolucion = $devoluciones->registrar($venta, $data + ['metodo' => 'efectivo'], $request->user(), $this->sucursalId());
+
+        // Existencias de Mercado Libre.
+        VentaCompletada::dispatch($devolucion);
+
+        return response()->json($devolucion, 201);
+    }
+
+    private function validarDevolucion(Request $request): array
+    {
+        return $request->validate([
+            'items'                  => ['required', 'array', 'min:1'],
+            'items.*.id'             => ['required', 'integer', 'distinct'],
+            'items.*.cantidad'       => ['required', 'integer', 'min:1'],
+            'items.*.regresar_stock' => ['nullable', 'boolean'],
+            'metodo'                 => ['nullable', Rule::in(['efectivo', 'tarjeta'])],
+            'motivo'                 => ['nullable', 'string', 'max:255'],
+            // Cambio por otro producto: el dinero queda a favor para la venta nueva.
+            'cambio'                 => ['nullable', 'boolean'],
+        ]);
     }
 
     public function cancelar(Venta $venta, Request $request)
     {
         if ($venta->estado === 'cancelada') {
             return response()->json(['message' => 'La venta ya está cancelada'], 422);
+        }
+        if ($venta->devolucion_de_id) {
+            return response()->json(['message' => 'Una devolución no se puede cancelar. Si fue un error, vuelve a cobrar las piezas.'], 422);
+        }
+        if ($venta->devoluciones()->exists()) {
+            return response()->json(['message' => 'Esta venta ya tiene devoluciones. Devuelve las piezas que faltan en vez de cancelarla.'], 422);
         }
 
         // Venta facturada: primero se cancela el CFDI (motivo 03, la operación no se llevó a
@@ -318,7 +368,7 @@ class VentaController extends Controller
             }
 
             if ($venta->caja) {
-                $this->actualizarCaja($venta->caja, $venta->tipo_pago, -1 * (float) $venta->total);
+                $this->actualizarCaja($venta->caja, $venta, -1);
             }
 
             if ($venta->cliente && ($venta->puntos_ganados > 0 || $venta->puntos_canjeados > 0)) {
@@ -354,11 +404,15 @@ class VentaController extends Controller
 
     public function ticket(Venta $venta)
     {
-        return response()->json($venta->load(['user', 'cliente', 'items.producto', 'pagos', 'canceladoPor']));
+        return response()->json($venta->load(['user', 'cliente', 'items.producto', 'pagos', 'canceladoPor', 'devolucionDe:id,folio']));
     }
 
     public function enviarWhatsApp(Request $request, Venta $venta)
     {
+        if ($venta->devolucion_de_id) {
+            return response()->json(['message' => 'Las devoluciones no se envían por WhatsApp.'], 422);
+        }
+
         $data = $request->validate([
             'cliente_id' => ['nullable', 'integer'],
             'telefono'   => ['nullable', 'string', 'max:30'],
@@ -503,6 +557,10 @@ class VentaController extends Controller
 
         $printer->text(str_repeat('-', $ancho) . "\n");
 
+        if ($venta->devolucion_de_id) {
+            $printer->text("*** DEVOLUCION ***\nDe la venta: {$venta->devolucionDe?->folio}\n");
+        }
+
         // Folio y fecha
         if ($ticket['mostrar_folio'] ?? true) {
             $printer->text("Folio: {$venta->folio}\n");
@@ -596,16 +654,31 @@ class VentaController extends Controller
         return null;
     }
 
-    private function actualizarCaja(Caja $caja, string $tipoPago, float $total): void
+    /** Suma (signo 1) o quita (-1) la venta de los totales del turno; la mixta, cada parte en su método. */
+    private function actualizarCaja(Caja $caja, Venta $venta, int $signo): void
     {
-        $campo = match ($tipoPago) {
-            'tarjeta' => 'total_tarjeta',
-            'credito' => 'total_credito',
-            default => 'total_efectivo',
-        };
+        $partes = $venta->tipo_pago === 'mixto'
+            ? $venta->pagos()->get()->groupBy('metodo')->map(fn ($p) => (float) $p->sum('monto'))->all()
+            : [$venta->tipo_pago => (float) $venta->total];
 
-        $caja->increment($campo, $total);
-        $caja->increment('total_ventas', $total);
-        $caja->increment('num_transacciones', $total >= 0 ? 1 : -1);
+        foreach ($partes as $metodo => $monto) {
+            $caja->increment("total_{$metodo}", $signo * $monto);
+        }
+        $caja->increment('total_ventas', $signo * (float) $venta->total);
+        $caja->increment('num_transacciones', $signo);
+    }
+
+    /**
+     * Pago mixto: efectivo + tarjeta que suman exactamente el total. El efectivo va primero
+     * (los tickets ponen ahí el cambio). El crédito no entra: su deuda se maneja con abonos.
+     */
+    private function pagosMixtos(array $pagos, float $total): array
+    {
+        $pagos = collect($pagos)->filter(fn ($p) => (float) $p['monto'] > 0)->sortBy('metodo')->values();
+        abort_if($pagos->pluck('metodo')->all() !== ['efectivo', 'tarjeta'], 422, 'El pago mixto necesita una parte en efectivo y otra con tarjeta.');
+        abort_if(abs($pagos->sum('monto') - $total) >= 0.01, 422,
+            'El efectivo y la tarjeta suman $' . number_format($pagos->sum('monto'), 2) . ' y la venta es de $' . number_format($total, 2) . '.');
+
+        return $pagos->all();
     }
 }

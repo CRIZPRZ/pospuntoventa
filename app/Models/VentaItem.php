@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class VentaItem extends Model
 {
     protected $fillable = [
-        'venta_id', 'producto_id', 'nombre_producto',
+        'venta_id', 'origen_item_id', 'producto_id', 'nombre_producto',
         'precio_unitario', 'costo_unitario', 'cantidad', 'descuento', 'subtotal',
     ];
 
@@ -22,6 +22,12 @@ class VentaItem extends Model
     public function venta(): BelongsTo
     {
         return $this->belongsTo(Venta::class);
+    }
+
+    /** Partidas de devolución de esta partida (cantidades negativas). */
+    public function devueltos(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(VentaItem::class, 'origen_item_id');
     }
 
     public function producto(): BelongsTo

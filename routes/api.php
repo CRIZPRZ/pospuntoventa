@@ -17,6 +17,7 @@ use App\Http\Controllers\Api\CategoriaController;
 use App\Http\Controllers\Api\MarcaController;
 use App\Http\Controllers\Api\RepartoDineroController;
 use App\Http\Controllers\Api\MetaVentaController;
+use App\Http\Controllers\Api\PrimerosPasosController;
 use App\Http\Controllers\Api\ClienteController;
 use App\Http\Controllers\Api\ConfiguracionController;
 use App\Http\Controllers\Api\CortesController;
@@ -136,6 +137,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
 
     // Meta de venta del día/semana: la ve cualquier usuario del negocio (también el cajero en el POS)
     Route::get('metas/avance', [MetaVentaController::class, 'avance']);
+    Route::get('primeros-pasos', PrimerosPasosController::class);
 
     // Reparto de lo vendido entre deudas, gastos fijos y ahorro (solo registro, no mueve caja)
     Route::middleware('can:ver reparto')->group(function () {
@@ -199,6 +201,8 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     });
     Route::middleware('can:cancelar ventas')->group(function () {
         Route::post('ventas/{venta}/cancelar', [VentaController::class, 'cancelar']);
+        Route::post('ventas/{venta}/devolucion', [VentaController::class, 'devolver']);
+        Route::post('ventas/{venta}/devolucion/previa', [VentaController::class, 'devolucionPrevia']);
     });
 
     // Caja

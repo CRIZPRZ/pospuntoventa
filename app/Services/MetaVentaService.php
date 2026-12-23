@@ -43,24 +43,32 @@ class MetaVentaService
      */
     public function metaPeriodo(string $desde, string $hasta): ?float
     {
+        return $this->calculo($desde, $hasta)['meta'] ?? null;
+    }
+
+    /** La meta y de dónde sale: `base` (semanal|diaria|proporcional), `monto_base` y `dias`, para explicarla en pantalla. */
+    private function calculo(string $desde, string $hasta): ?array
+    {
         $metas = $this->metas();
         $dias = (int) Carbon::parse($desde)->diffInDays(Carbon::parse($hasta)) + 1;
         if ($dias === 7 && $metas['semanal']) {
-            return $metas['semanal'];
+            return ['meta' => $metas['semanal'], 'base' => 'semanal', 'monto_base' => $metas['semanal'], 'dias' => $dias];
         }
         if ($metas['diaria']) {
-            return round($metas['diaria'] * $dias, 2);
+            return ['meta' => round($metas['diaria'] * $dias, 2), 'base' => 'diaria', 'monto_base' => $metas['diaria'], 'dias' => $dias];
         }
 
-        return $metas['semanal'] ? round($metas['semanal'] * $dias / 7, 2) : null;
+        return $metas['semanal']
+            ? ['meta' => round($metas['semanal'] * $dias / 7, 2), 'base' => 'proporcional', 'monto_base' => $metas['semanal'], 'dias' => $dias]
+            : null;
     }
 
     /** Avance de lo vendido en un periodo contra su meta, o null si no hay metas. */
     public function periodo(string $desde, string $hasta, float $vendido): ?array
     {
-        $meta = $this->metaPeriodo($desde, $hasta);
+        $calculo = $this->calculo($desde, $hasta);
 
-        return $meta ? $this->linea($meta, $vendido) + ['desde' => $desde, 'hasta' => $hasta] : null;
+        return $calculo ? $this->linea($calculo['meta'], $vendido) + $calculo + ['desde' => $desde, 'hasta' => $hasta] : null;
     }
 
     public function vendido(string $desde, string $hasta, ?int $sucursalId): float

@@ -49,7 +49,7 @@ class AbonoController extends Controller
             if ($data['venta_id'] ?? null) {
                 $venta = Venta::findOrFail($data['venta_id']);
 
-                if ($venta->tipo_pago !== 'credito') {
+                if ($venta->tipo_pago !== 'credito' || $venta->devolucion_de_id) {
                     abort(422, 'La venta no es a crédito');
                 }
 
@@ -84,11 +84,14 @@ class AbonoController extends Controller
         $ventasCredito = Venta::where('cliente_id', $cliente->id)
             ->where('tipo_pago', 'credito')
             ->where('estado', '!=', 'cancelada')
-            ->with('abonos')
+            ->whereNull('devolucion_de_id')
+            ->with(['abonos', 'devoluciones.pagos'])
             ->latest()
             ->get();
 
-        $totalVentas = $ventasCredito->sum('total');
+        // Lo devuelto que bajó la deuda de cada venta (negativo).
+        $devuelto = fn ($venta) => (float) $venta->devoluciones->flatMap->pagos->where('metodo', 'credito')->sum('monto');
+        $totalVentas = $ventasCredito->sum(fn ($v) => (float) $v->total + $devuelto($v));
         $totalAbonos = $cliente->abonos()->sum('monto');
         $saldoPendiente = (float) $cliente->saldo_credito;
         $limiteCredito = (float) $cliente->limite_credito;
@@ -101,14 +104,14 @@ class AbonoController extends Controller
             'credito_disponible' => $disponible,
             'total_ventas_credito' => $totalVentas,
             'total_abonos' => $totalAbonos,
-            'ventas_pendientes' => $ventasCredito->map(function ($venta) {
+            'ventas_pendientes' => $ventasCredito->map(function ($venta) use ($devuelto) {
                 $totalAbonado = $venta->abonos->sum('monto');
                 return [
                     'id' => $venta->id,
                     'folio' => $venta->folio,
                     'total' => (float) $venta->total,
                     'abonado' => (float) $totalAbonado,
-                    'pendiente' => (float) $venta->total - $totalAbonado,
+                    'pendiente' => round((float) $venta->total + $devuelto($venta) - $totalAbonado, 2),
                     'fecha' => $venta->created_at,
                 ];
             }),
