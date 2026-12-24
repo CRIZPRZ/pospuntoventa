@@ -697,3 +697,9 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
 - `GET /api/inventario/productos/{id}/kardex` acepta `tipo`, `fecha_inicio`, `fecha_fin`, `orden=asc|desc` (default desc) y `per_page` (máx. 200). `resumen` respeta esos filtros y agrega `entradas_costo` y `salidas_costo`; `producto` agrega `categoria`, `marca`, `minimo` (propio o el general del negocio), `es_kit` y `eliminado`. `resumen.stock` siempre es la existencia actual.
 - Un movimiento sin `costo_unitario` se valúa con el precio de compra actual.
 - Test en `KardexInventarioTest`.
+
+## Reportes: ganancia por categoría, por día y ventas por cliente (2026-12-24)
+- `GET /api/reportes/categorias` y `/marcas` agregan `ganancia` y `margen`, respetan `categoria_id`/`marca_id` e incluyen lo que no tiene categoría o marca (y las ventas libres) con id `null`, para que la suma cuadre. Suman partidas: puede haber diferencia con los ingresos por impuestos o descuentos a toda la venta. `ventas-por-dia` agrega `ganancia`.
+- `GET /api/reportes/clientes` (`ver reportes`): los 50 que más compraron, con `compras` (sin contar devoluciones), `total` (devoluciones ya restadas), `promedio` y `ultima_compra` (de siempre, no solo del periodo), más `sin_cliente`.
+- Con periodos largos ("Este año") `general` lee filas sin modelos y usa `whereIntegerInRaw`: MySQL no acepta más de 65,535 parámetros por consulta. No volver a `whereIn` con ids de ventas.
+- Test en `ReportesCategoriaTest`.

@@ -213,4 +213,42 @@ class ReportesCategoriaTest extends TestCase
         $this->getJson("/api/ventas?user_id={$belen->id}")->assertOk()
             ->assertJsonCount(1, 'data')->assertJsonPath('resumen.monto', 50);
     }
+
+    public function test_ventas_y_ganancia_por_categoria_marca_dia_y_cliente(): void
+    {
+        $empresaId = app('tenant_id');
+        $userId = User::query()->value('id');
+        $cliente = \App\Models\Cliente::query()->create(['empresa_id' => $empresaId, 'nombre' => 'Lucía', 'telefono' => '5511112222']);
+        $venta = fn (array $extra) => Venta::query()->create($extra + [
+            'empresa_id' => $empresaId, 'user_id' => $userId, 'cliente_id' => $cliente->id, 'subtotal' => 30, 'total' => 30, 'tipo_pago' => 'efectivo', 'estado' => 'completada',
+        ]);
+        $libre = $venta([]);
+        $libre->items()->create(['producto_id' => null, 'nombre_producto' => 'Venta libre', 'precio_unitario' => 30, 'costo_unitario' => 10, 'cantidad' => 1, 'descuento' => 0, 'subtotal' => 30]);
+        $venta(['total' => -10, 'subtotal' => -10, 'devolucion_de_id' => $libre->id]);
+        $venta(['estado' => 'cancelada', 'total' => 999]);
+
+        // General: $100 − 60; Rezagados: $100 − 40; la venta libre va sin categoría.
+        $r = collect($this->llamar('categoriasReporte'))->keyBy('nombre');
+        $this->assertEquals(40, $r['General']['ganancia']);
+        $this->assertEquals(60, $r['Rezagados']['ganancia']);
+        $this->assertEquals(60, $r['Rezagados']['margen']);
+        $this->assertNull($r['Sin categoría']['categoria_id']);
+        $this->assertEquals(20, $r['Sin categoría']['ganancia']);
+        $this->assertEquals(230, $r->sum('ingreso'));
+        $this->assertSame(['Rezagados'], array_column($this->llamar('categoriasReporte', ['categoria_id' => $this->rezagados->id]), 'nombre'));
+        $this->assertSame(['Sin marca'], array_column($this->llamar('marcasReporte'), 'nombre'));
+
+        $dia = $this->llamar('ventasPorDia')[0];
+        $this->assertEquals(220, $dia['monto']);
+        $this->assertEquals(110, $dia['ganancia']);
+        $this->assertEquals($this->llamar('general')['ganancias']['ganancia_neta'], $dia['ganancia']);
+
+        $c = $this->llamar('clientesReporte');
+        $this->assertSame(1, $c['num_clientes']);
+        $this->assertSame('Lucía', $c['clientes'][0]['nombre']);
+        $this->assertSame(1, $c['clientes'][0]['compras']);
+        $this->assertEquals(20, $c['clientes'][0]['total']);
+        $this->assertSame(Fechas::hoy(), $c['clientes'][0]['ultima_compra']);
+        $this->assertEquals(['compras' => 1, 'total' => 200], $c['sin_cliente']);
+    }
 }

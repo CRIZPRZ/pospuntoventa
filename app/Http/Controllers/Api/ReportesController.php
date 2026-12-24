@@ -100,12 +100,15 @@ class ReportesController extends Controller
             $ventasQ->whereHas('items', fn ($q) => $q->whereIn('producto_id', $catIds));
         }
 
-        $ventas           = (clone $ventasQ)->where('estado', '!=', 'cancelada')->get();
-        $ventasCanceladas = (clone $ventasQ)->where('estado', 'cancelada')->get();
+        // Con "Este año" son miles de filas: sin modelos (toBase) y con los ids escritos en la
+        // consulta (whereIntegerInRaw), porque MySQL no acepta más de 65,535 parámetros.
+        $columnas         = ['id', 'total', 'tipo_pago', 'devolucion_de_id'];
+        $ventas           = (clone $ventasQ)->where('estado', '!=', 'cancelada')->toBase()->get($columnas);
+        $ventasCanceladas = (clone $ventasQ)->where('estado', 'cancelada')->toBase()->get($columnas);
 
-        $items = VentaItem::whereIn('venta_id', $ventas->pluck('id'))
+        $items = VentaItem::whereIntegerInRaw('venta_id', $ventas->pluck('id'))
             ->when($catIds !== null, fn ($q) => $q->whereIn('producto_id', $catIds))
-            ->get();
+            ->toBase()->get(['venta_id', 'cantidad', 'costo_unitario', 'subtotal']);
 
         $totalVentas    = $ventas->whereNull('devolucion_de_id')->count(); // las devoluciones restan dinero, no son ventas
         $numCanceladas  = $ventasCanceladas->count();
@@ -115,7 +118,7 @@ class ReportesController extends Controller
             // Con categoría, los montos salen de las partidas de esa categoría, no
             // del total del ticket (que puede traer productos de otras).
             $totalIngresos  = $items->sum('subtotal');
-            $totalCancelado = VentaItem::whereIn('venta_id', $ventasCanceladas->pluck('id'))
+            $totalCancelado = VentaItem::whereIntegerInRaw('venta_id', $ventasCanceladas->pluck('id'))
                 ->whereIn('producto_id', $catIds)->sum('subtotal');
         } else {
             $totalIngresos  = $ventas->sum('total');
@@ -131,7 +134,7 @@ class ReportesController extends Controller
         if ($catIds !== null) {
             $tipoPorVenta = $ventas->pluck('tipo_pago', 'id');
             // Partidas de una venta mixta: en proporción a lo que se pagó con cada método.
-            $mixtas = \App\Models\Pago::whereIn('venta_id', $ventas->where('tipo_pago', 'mixto')->pluck('id'))->get()->groupBy('venta_id');
+            $mixtas = \App\Models\Pago::whereIntegerInRaw('venta_id', $ventas->where('tipo_pago', 'mixto')->pluck('id'))->get()->groupBy('venta_id');
             $parte = function (int $ventaId, string $tipo) use ($tipoPorVenta, $mixtas) {
                 if (($tipoPorVenta[$ventaId] ?? null) !== 'mixto') {
                     return ($tipoPorVenta[$ventaId] ?? null) === $tipo ? 1 : 0;
@@ -147,7 +150,7 @@ class ReportesController extends Controller
             $ventasCredito  = $porTipo('credito');
         } else {
             // Las mixtas se reparten por sus pagos; antes no aparecían en ningún método.
-            $mixtas = \App\Models\Pago::whereIn('venta_id', $ventas->where('tipo_pago', 'mixto')->pluck('id'))->get();
+            $mixtas = \App\Models\Pago::whereIntegerInRaw('venta_id', $ventas->where('tipo_pago', 'mixto')->pluck('id'))->get();
             $porMetodo = fn ($m) => $ventas->where('tipo_pago', $m)->sum('total') + $mixtas->where('metodo', $m)->sum('monto');
             $ventasEfectivo = $porMetodo('efectivo');
             $ventasTarjeta  = $porMetodo('tarjeta');
@@ -274,7 +277,7 @@ class ReportesController extends Controller
                   ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
             })
             ->when($catIds !== null, fn ($q) => $q->whereIn('producto_id', $catIds))
-            ->selectRaw(Fechas::sqlDia(self::FECHA_VENTA).' as fecha, COUNT(DISTINCT CASE WHEN origen_item_id IS NULL THEN venta_id END) as total, SUM(subtotal) as monto, SUM(cantidad) as unidades')
+            ->selectRaw(Fechas::sqlDia(self::FECHA_VENTA).' as fecha, COUNT(DISTINCT CASE WHEN origen_item_id IS NULL THEN venta_id END) as total, SUM(subtotal) as monto, SUM(cantidad) as unidades, SUM(COALESCE(costo_unitario, 0) * cantidad) as costo')
             ->groupBy('fecha')
             ->orderBy('fecha')
             ->get();
@@ -300,6 +303,7 @@ class ReportesController extends Controller
             'fecha'    => $v->fecha,
             'total'    => (int) $v->total,
             'monto'    => (float) $v->monto,
+            'ganancia' => round((float) $v->monto - (float) $v->costo, 2),
             'unidades' => (int) $v->unidades,
         ])->values());
     }
@@ -398,7 +402,73 @@ class ReportesController extends Controller
         return $this->agrupadoPorCatalogo($request, 'marca_id');
     }
 
+    /**
+     * Ventas y ganancia por partidas, de mayor a menor ingreso. Lo que no tiene categoría o
+     * marca (y las ventas libres) va junto con id null, para que la suma cuadre con lo vendido.
+     */
     private function agrupadoPorCatalogo(Request $request, string $columna)
+    {
+        $request->validate([
+            'fecha_inicio' => 'nullable|date',
+            'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
+            'categoria_id' => 'nullable|integer',
+            'marca_id'     => 'nullable|integer',
+        ]);
+
+        $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
+        $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
+        $sucursalId = $this->sucursalId($request);
+        $empleado   = $this->empleadoId($request);
+        $catIds     = $this->productoIdsCategoria($request);
+
+        // venta_items no tiene categoria_id (antes esta consulta tronaba con 500):
+        // se agrupa por la categoría actual del producto.
+        $items = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId, $empleado) {
+                $q->where('estado', '!=', 'cancelada')
+                  ->whereBetween('created_at', [$inicio, $fin])
+                  ->when($empleado, fn ($q2) => $q2->where('user_id', $empleado))
+                  ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
+            })
+            ->when($catIds !== null, fn ($q) => $q->whereIn('producto_id', $catIds))
+            ->selectRaw('producto_id, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso, SUM(COALESCE(costo_unitario, 0) * cantidad) as total_costo')
+            ->groupBy('producto_id')
+            ->get();
+
+        $grupoDe = Producto::withTrashed()->whereIn('id', $items->pluck('producto_id')->filter())->pluck($columna, 'id');
+        $modelo  = $columna === 'marca_id' ? \App\Models\Marca::class : \App\Models\Categoria::class;
+        $nombres = $modelo::query()->whereIn('id', $grupoDe->filter()->unique())->pluck('nombre', 'id');
+        $sin     = $columna === 'marca_id' ? 'Sin marca' : 'Sin categoría';
+
+        $grupos = $items
+            ->groupBy(function ($i) use ($grupoDe, $nombres) {
+                $id = $i->producto_id ? ($grupoDe[$i->producto_id] ?? null) : null;
+
+                return $id && isset($nombres[$id]) ? $id : 0;
+            })
+            ->map(function ($grupo, $id) use ($columna, $nombres, $sin) {
+                $ingreso  = round((float) $grupo->sum('total_ingreso'), 2);
+                $ganancia = round($ingreso - (float) $grupo->sum('total_costo'), 2);
+
+                return [
+                    $columna   => $id ?: null,
+                    'nombre'   => $id ? $nombres[$id] : $sin,
+                    'vendidos' => (int) $grupo->sum('total_vendido'),
+                    'ingreso'  => $ingreso,
+                    'ganancia' => $ganancia,
+                    'margen'   => $ingreso > 0 ? round($ganancia * 100 / $ingreso, 1) : 0,
+                ];
+            })
+            ->sortByDesc('ingreso')
+            ->values();
+
+        return response()->json($grupos);
+    }
+
+    /**
+     * Quién compra más en el periodo: compras (sin contar devoluciones), total (ya con las
+     * devoluciones restadas) y la última compra de siempre, no solo la del periodo.
+     */
+    public function clientesReporte(Request $request)
     {
         $request->validate([
             'fecha_inicio' => 'nullable|date',
@@ -410,32 +480,34 @@ class ReportesController extends Controller
         $sucursalId = $this->sucursalId($request);
         $empleado   = $this->empleadoId($request);
 
-        // venta_items no tiene categoria_id (antes esta consulta tronaba con 500):
-        // se agrupa por la categoría actual del producto.
-        $items = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId, $empleado) {
-                $q->where('estado', '!=', 'cancelada')
-                  ->whereBetween('created_at', [$inicio, $fin])
-                  ->when($empleado, fn ($q2) => $q2->where('user_id', $empleado))
-                  ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
-            })
-            ->selectRaw('producto_id, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso')
-            ->groupBy('producto_id')
-            ->get();
+        $filas = Venta::where('estado', '!=', 'cancelada')
+            ->whereBetween('created_at', [$inicio, $fin])
+            ->when($empleado, fn ($q) => $q->where('user_id', $empleado))
+            ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
+            ->selectRaw('cliente_id, COUNT(CASE WHEN devolucion_de_id IS NULL THEN 1 END) as compras, SUM(total) as total')
+            ->groupBy('cliente_id')->toBase()->get();
 
-        $categoriaDe = Producto::withTrashed()->whereIn('id', $items->pluck('producto_id'))->pluck($columna, 'id');
+        $sinCliente = $filas->first(fn ($f) => $f->cliente_id === null);
+        $conCliente = $filas->filter(fn ($f) => $f->cliente_id !== null)->sortByDesc(fn ($f) => (float) $f->total);
+        $top        = $conCliente->take(50);
+        $ids        = $top->pluck('cliente_id');
+        $nombres    = Cliente::withTrashed()->whereIn('id', $ids)->pluck('nombre', 'id');
+        $ultimas    = Venta::where('estado', '!=', 'cancelada')->whereNull('devolucion_de_id')->whereIn('cliente_id', $ids)
+            ->selectRaw('cliente_id, MAX(created_at) as ultima')->groupBy('cliente_id')->toBase()->pluck('ultima', 'cliente_id');
 
-        $categorias = $items
-            ->groupBy(fn ($i) => $categoriaDe[$i->producto_id] ?? null)
-            ->filter(fn ($_, $cat) => $cat !== '' && $cat !== null)
-            ->map(fn ($grupo, $cat) => [
-                $columna       => (int) $cat,
-                'vendidos'     => (int) $grupo->sum('total_vendido'),
-                'ingreso'      => (float) $grupo->sum('total_ingreso'),
-            ])
-            ->sortByDesc('ingreso')
-            ->values();
-
-        return response()->json($categorias);
+        return response()->json([
+            'clientes' => $top->map(fn ($f) => [
+                'id'            => (int) $f->cliente_id,
+                'nombre'        => $nombres[$f->cliente_id] ?? 'Cliente eliminado',
+                'compras'       => (int) $f->compras,
+                'total'         => round((float) $f->total, 2),
+                'promedio'      => $f->compras > 0 ? round((float) $f->total / $f->compras, 2) : 0,
+                'ultima_compra' => isset($ultimas[$f->cliente_id])
+                    ? Carbon::parse($ultimas[$f->cliente_id], 'UTC')->setTimezone(Fechas::tz())->format('Y-m-d') : null,
+            ])->values(),
+            'num_clientes' => $conCliente->count(),
+            'sin_cliente'  => ['compras' => (int) ($sinCliente->compras ?? 0), 'total' => round((float) ($sinCliente->total ?? 0), 2)],
+        ]);
     }
 
     /**

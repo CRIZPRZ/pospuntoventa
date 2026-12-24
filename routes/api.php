@@ -283,6 +283,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
             Route::get('productos-top', [ReportesController::class, 'productosTop']);
             Route::get('categorias', [ReportesController::class, 'categoriasReporte']);
             Route::get('marcas', [ReportesController::class, 'marcasReporte']);
+            Route::get('clientes', [ReportesController::class, 'clientesReporte']);
             Route::get('stock-bajo', [ReportesController::class, 'stockBajo']);
         });
     });
