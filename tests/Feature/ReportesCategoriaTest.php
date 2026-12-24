@@ -251,4 +251,67 @@ class ReportesCategoriaTest extends TestCase
         $this->assertSame(Fechas::hoy(), $c['clientes'][0]['ultima_compra']);
         $this->assertEquals(['compras' => 1, 'total' => 200], $c['sin_cliente']);
     }
+
+    public function test_horas_empleados_proveedores_y_gastos(): void
+    {
+        $empresaId = app('tenant_id');
+        $admin = User::query()->first();
+        $ana = User::query()->create(['name' => 'Ana', 'email' => 'ana-rep@example.test', 'password' => 'secret123', 'empresa_id' => $empresaId]);
+        $venta = function (string $local, float $total, array $extra = []) use ($empresaId, $ana) {
+            $v = Venta::query()->create($extra + ['empresa_id' => $empresaId, 'user_id' => $ana->id, 'subtotal' => $total, 'total' => $total, 'tipo_pago' => 'efectivo', 'estado' => 'completada']);
+            $v->forceFill(['created_at' => \Carbon\Carbon::parse($local, Fechas::tz())->utc()])->save();
+
+            return $v;
+        };
+        // Lunes 2 de marzo de 2026, 7:30 pm del negocio: en UTC ya es martes.
+        $v = $venta('2026-03-02 19:30', 80);
+        $v->items()->create(['producto_id' => $this->viejo->id, 'nombre_producto' => 'Viejo', 'precio_unitario' => 40, 'costo_unitario' => 20, 'cantidad' => 2, 'descuento' => 0, 'subtotal' => 80]);
+        $venta('2026-03-09 19:05', 20);
+        $venta('2026-03-03 12:00', 50, ['capturada_at' => now()]);
+        $venta('2026-03-04 11:00', -30, ['devolucion_de_id' => $v->id]);
+        $venta('2026-03-05 11:00', 500, ['estado' => 'cancelada']);
+        $marzo = ['fecha_inicio' => '2026-02-01', 'fecha_fin' => '2026-03-09'];
+        $peticion = fn ($user) => tap(Request::create('/x', 'GET', $marzo), fn ($r) => $r->setUserResolver(fn () => $user));
+        $pedir = fn (string $m, $user = null) => app(ReportesController::class)->{$m}($peticion($user))->getData(true);
+
+        $h = $pedir('horasReporte');
+        $this->assertEquals([['dia' => 1, 'hora' => 19, 'ventas' => 2, 'monto' => 100]], $h['horas']);
+        $this->assertSame(1, $h['sin_hora']);
+        $this->assertSame(2, $h['dias'][0]['veces']);          // desde la primera venta (2 de marzo), no desde febrero
+        $this->assertEquals(50, $h['dias'][0]['promedio']);
+        $this->assertSame(1, $h['dias'][1]['veces']);
+        $this->assertEquals(50, $h['dias'][1]['monto']);        // la capturada después sí cuenta en su día
+
+        $e = $pedir('porEmpleado')['data'];
+        $this->assertCount(1, $e);
+        $this->assertSame(['Ana', 3, 2], [$e[0]['nombre'], $e[0]['ventas'], $e[0]['piezas']]);
+        $this->assertEquals(120, $e[0]['total']);
+        $this->assertEquals(80, $e[0]['ganancia']);
+
+        $prov = \App\Models\Proveedor::query()->create(['empresa_id' => $empresaId, 'nombre' => 'Mayorista']);
+        $this->viejo->update(['proveedor_id' => $prov->id]);
+        $p = $this->llamar('proveedoresReporte');
+        $this->assertEqualsCanonicalizing(['Mayorista', 'Sin proveedor'], array_column($p, 'nombre'));
+
+        $sucursal = \App\Models\Sucursal::query()->create(['empresa_id' => $empresaId, 'nombre' => 'Centro']);
+        $fondo = \App\Models\FondoCaja::query()->create(['empresa_id' => $empresaId, 'sucursal_id' => $sucursal->id, 'nombre' => 'Dueño', 'solo_admin' => true]);
+        $gasto = fn (array $d) => \App\Models\MovimientoCaja::query()->create($d + ['empresa_id' => $empresaId, 'sucursal_id' => $sucursal->id, 'tipo' => 'gasto', 'monto' => 10])
+            ->forceFill(['created_at' => \Carbon\Carbon::parse('2026-03-02 20:00', Fechas::tz())->utc()])->save();
+        $gasto(['motivo' => 'Luz']);
+        $gasto(['motivo' => ' luz ', 'monto' => 15]);
+        $gasto(['motivo' => 'Renta', 'monto' => 100, 'origen_fondo_id' => $fondo->id]);
+        $gasto(['motivo' => 'Error', 'monto' => 999, 'cancelado_at' => now()]);
+        $gasto(['tipo' => 'traspaso', 'monto' => 999]);
+
+        $g = $pedir('gastosReporte', $ana);
+        $this->assertEquals(25, $g['total']);
+        $this->assertTrue($g['ocultos']);
+        $this->assertEquals([['motivo' => 'Luz', 'cantidad' => 2, 'monto' => 25]], $g['por_motivo']);
+
+        \Spatie\Permission\Models\Role::findOrCreate('admin', 'web');
+        $admin->assignRole('admin');
+        $g = $pedir('gastosReporte', $admin);
+        $this->assertEquals(125, $g['total']);
+        $this->assertFalse($g['ocultos']);
+    }
 }

@@ -284,6 +284,10 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
             Route::get('categorias', [ReportesController::class, 'categoriasReporte']);
             Route::get('marcas', [ReportesController::class, 'marcasReporte']);
             Route::get('clientes', [ReportesController::class, 'clientesReporte']);
+            Route::get('proveedores', [ReportesController::class, 'proveedoresReporte']);
+            Route::get('horas', [ReportesController::class, 'horasReporte']);
+            Route::get('por-empleado', [ReportesController::class, 'porEmpleado']);
+            Route::get('gastos', [ReportesController::class, 'gastosReporte']);
             Route::get('stock-bajo', [ReportesController::class, 'stockBajo']);
         });
     });

@@ -435,9 +435,12 @@ class ReportesController extends Controller
             ->get();
 
         $grupoDe = Producto::withTrashed()->whereIn('id', $items->pluck('producto_id')->filter())->pluck($columna, 'id');
-        $modelo  = $columna === 'marca_id' ? \App\Models\Marca::class : \App\Models\Categoria::class;
+        [$modelo, $sin] = match ($columna) {
+            'marca_id'     => [\App\Models\Marca::class, 'Sin marca'],
+            'proveedor_id' => [\App\Models\Proveedor::class, 'Sin proveedor'],
+            default        => [\App\Models\Categoria::class, 'Sin categoría'],
+        };
         $nombres = $modelo::query()->whereIn('id', $grupoDe->filter()->unique())->pluck('nombre', 'id');
-        $sin     = $columna === 'marca_id' ? 'Sin marca' : 'Sin categoría';
 
         $grupos = $items
             ->groupBy(function ($i) use ($grupoDe, $nombres) {
@@ -462,6 +465,157 @@ class ReportesController extends Controller
             ->values();
 
         return response()->json($grupos);
+    }
+
+    /** Por el proveedor PRINCIPAL del producto, igual que Cortes: contar todos duplicaría la venta. */
+    public function proveedoresReporte(Request $request)
+    {
+        return $this->agrupadoPorCatalogo($request, 'proveedor_id');
+    }
+
+    /** Ventas vigentes del periodo, sucursal y empleado pedidos. Incluye devoluciones (en negativo). */
+    private function ventasDelPeriodo(Request $request): \Illuminate\Database\Eloquent\Builder
+    {
+        $request->validate([
+            'fecha_inicio' => 'nullable|date',
+            'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
+        ]);
+        $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
+        $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
+        $sucursalId = $this->sucursalId($request);
+        $empleado   = $this->empleadoId($request);
+
+        return Venta::where('ventas.estado', '!=', 'cancelada')
+            ->whereBetween('ventas.created_at', [$inicio, $fin])
+            ->when($empleado, fn ($q) => $q->where('ventas.user_id', $empleado))
+            ->when($sucursalId, fn ($q) => $q->where('ventas.sucursal_id', $sucursalId));
+    }
+
+    /**
+     * Horas y días de la semana más fuertes. No resta devoluciones: ocurren a otra hora que la venta.
+     * Las ventas capturadas después cuentan en su día, pero no en la hora (no se conoce).
+     * `veces` = cuántos lunes, martes… hubo en el periodo, para comparar por promedio: en 30 días
+     * hay días que caen 5 veces y otros 4. No cuenta días futuros ni anteriores a la primera venta.
+     */
+    public function horasReporte(Request $request)
+    {
+        $tz = Fechas::tz();
+        // Agrupado por hora UTC en la base (máximo 24 filas por día) y convertido aquí a la hora del negocio.
+        $filas = $this->ventasDelPeriodo($request)->whereNull('devolucion_de_id')
+            ->selectRaw('SUBSTR(created_at, 1, 13) as h, CASE WHEN capturada_at IS NULL THEN 0 ELSE 1 END as sin_hora, COUNT(*) as ventas, SUM(total) as monto')
+            ->groupByRaw('SUBSTR(created_at, 1, 13), CASE WHEN capturada_at IS NULL THEN 0 ELSE 1 END')
+            ->toBase()->get();
+
+        $dias     = array_fill(1, 7, ['ventas' => 0, 'monto' => 0.0]);
+        $celdas   = [];
+        $sinHora  = 0;
+        foreach ($filas as $f) {
+            $local = Carbon::createFromFormat('Y-m-d H', $f->h, 'UTC')->setTimezone($tz);
+            $dia   = $local->dayOfWeekIso;
+            $dias[$dia]['ventas'] += (int) $f->ventas;
+            $dias[$dia]['monto']  += (float) $f->monto;
+            if ($f->sin_hora) {
+                $sinHora += (int) $f->ventas;
+                continue;
+            }
+            $k = $dia.'-'.$local->hour;
+            $celdas[$k] ??= ['dia' => $dia, 'hora' => $local->hour, 'ventas' => 0, 'monto' => 0.0];
+            $celdas[$k]['ventas'] += (int) $f->ventas;
+            $celdas[$k]['monto']  += (float) $f->monto;
+        }
+
+        $sucursalId = $this->sucursalId($request);
+        $primera    = Venta::when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))->toBase()->min('created_at');
+        $veces      = array_fill(1, 7, 0);
+        if ($primera) {
+            $desde = max($request->input('fecha_inicio') ?: now($tz)->startOfMonth()->toDateString(), Carbon::parse($primera, 'UTC')->setTimezone($tz)->toDateString());
+            $hasta = min($request->input('fecha_fin') ?: Fechas::hoy(), Fechas::hoy());
+            $total = $desde <= $hasta ? (int) Carbon::parse($desde)->diffInDays(Carbon::parse($hasta)) + 1 : 0;
+            $iso   = Carbon::parse($desde)->dayOfWeekIso;
+            for ($i = 0; $i < 7; $i++) {
+                $veces[($iso - 1 + $i) % 7 + 1] = intdiv($total, 7) + ($i < $total % 7 ? 1 : 0);
+            }
+        }
+
+        return response()->json([
+            'dias' => collect($dias)->map(fn ($d, $n) => [
+                'dia'      => $n,
+                'ventas'   => $d['ventas'],
+                'monto'    => round($d['monto'], 2),
+                'veces'    => $veces[$n],
+                'promedio' => $veces[$n] > 0 ? round($d['monto'] / $veces[$n], 2) : 0,
+            ])->values(),
+            'horas'    => collect($celdas)->map(fn ($c) => ['monto' => round($c['monto'], 2)] + $c)->sortBy([['hora', 'asc'], ['dia', 'asc']])->values(),
+            'sin_hora' => $sinHora,
+        ]);
+    }
+
+    /** Lo que vendió cada empleado. Una devolución se le resta a quien la registró, igual que en el filtro por empleado. */
+    public function porEmpleado(Request $request)
+    {
+        $ventas = $this->ventasDelPeriodo($request)
+            ->selectRaw('user_id, COUNT(CASE WHEN devolucion_de_id IS NULL THEN 1 END) as ventas, SUM(total) as total')
+            ->groupBy('user_id')->toBase()->get();
+        $partidas = $this->ventasDelPeriodo($request)
+            ->join('venta_items', 'venta_items.venta_id', '=', 'ventas.id')
+            ->selectRaw('ventas.user_id, SUM(venta_items.cantidad) as piezas, SUM(COALESCE(venta_items.costo_unitario, 0) * venta_items.cantidad) as costo')
+            ->groupBy('ventas.user_id')->toBase()->get()->keyBy('user_id');
+        $nombres = \App\Models\User::whereIn('id', $ventas->pluck('user_id')->filter())->pluck('name', 'id');
+
+        return response()->json(['data' => $ventas->map(function ($v) use ($partidas, $nombres) {
+            $total    = round((float) $v->total, 2);
+            $ganancia = round($total - (float) ($partidas[$v->user_id]->costo ?? 0), 2);
+
+            return [
+                'id'       => $v->user_id,
+                'nombre'   => $nombres[$v->user_id] ?? 'Usuario eliminado',
+                'ventas'   => (int) $v->ventas,
+                'piezas'   => (int) ($partidas[$v->user_id]->piezas ?? 0),
+                'total'    => $total,
+                'ticket'   => $v->ventas > 0 ? round($total / $v->ventas, 2) : 0,
+                'ganancia' => $ganancia,
+            ];
+        })->sortByDesc('total')->values()]);
+    }
+
+    /**
+     * Gastos registrados en las cajas durante el periodo, por motivo. Los pagos a proveedores no van
+     * aquí: el costo de la mercancía ya se resta en la ganancia y contarlos sería restarla dos veces.
+     * Los de una caja `solo_admin` solo los ve el admin; a los demás se les avisa que faltan.
+     */
+    public function gastosReporte(Request $request)
+    {
+        $request->validate([
+            'fecha_inicio' => 'nullable|date',
+            'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
+        ]);
+        $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
+        $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
+        $sucursalId = $this->sucursalId($request);
+
+        $gastos = \App\Models\MovimientoCaja::with('origenFondo:id,solo_admin')
+            ->where('tipo', 'gasto')->whereNull('cancelado_at')
+            ->whereBetween('created_at', [$inicio, $fin])
+            ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
+            ->get(['id', 'origen_fondo_id', 'monto', 'motivo']);
+
+        $ocultos = false;
+        if (! $request->user()?->hasRole('admin')) {
+            [$reservados, $gastos] = $gastos->partition(fn ($g) => (bool) $g->origenFondo?->solo_admin);
+            $ocultos = $reservados->isNotEmpty();
+        }
+
+        return response()->json([
+            'total'      => round((float) $gastos->sum('monto'), 2),
+            'cantidad'   => $gastos->count(),
+            'ocultos'    => $ocultos,
+            'por_motivo' => $gastos->groupBy(fn ($g) => mb_strtolower(trim((string) $g->motivo)))
+                ->map(fn ($g) => [
+                    'motivo'   => trim((string) $g->first()->motivo) ?: 'Sin motivo',
+                    'cantidad' => $g->count(),
+                    'monto'    => round((float) $g->sum('monto'), 2),
+                ])->sortByDesc('monto')->values(),
+        ]);
     }
 
     /**
