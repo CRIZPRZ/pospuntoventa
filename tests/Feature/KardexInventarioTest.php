@@ -283,4 +283,35 @@ class KardexInventarioTest extends TestCase
         Sanctum::actingAs($sinPermiso);
         $this->postJson('/api/inventario/ajuste', ['producto_id' => $this->a->id, 'existencia' => 1, 'motivo' => 'x'])->assertForbidden();
     }
+
+    public function test_hoja_del_producto_en_piezas_y_pesos_con_filtros(): void
+    {
+        Permission::findOrCreate('ver inventario', 'web');
+        $this->user->givePermissionTo('ver inventario');
+        Sanctum::actingAs($this->user);
+
+        // Alta: 10 a $20. Entran 5 a $30, salen 3 a $20 y una salida vieja sin costo guardado.
+        $this->travel(1)->days();
+        \App\Services\InventarioService::con(['tipo' => 'entrada', 'costo_unitario' => 30], fn () => $this->a->increment('stock', 5));
+        \App\Services\InventarioService::con(['tipo' => 'venta', 'costo_unitario' => 20], fn () => $this->a->decrement('stock', 3));
+        $this->a->decrement('stock', 1);
+        InventarioMovimiento::query()->latest('id')->first()->forceFill(['costo_unitario' => null])->save();
+
+        $url = "/api/inventario/productos/{$this->a->id}/kardex";
+        $this->getJson("{$url}?orden=asc")->assertOk()
+            ->assertJsonPath('movimientos.data.0.tipo', 'inicial')
+            ->assertJsonPath('movimientos.data.3.stock_despues', 11)
+            ->assertJsonPath('resumen.entradas', 15)->assertJsonPath('resumen.salidas', 4)
+            ->assertJsonPath('resumen.entradas_costo', 350)->assertJsonPath('resumen.salidas_costo', 80)
+            ->assertJsonPath('producto.minimo', 1)->assertJsonPath('producto.eliminado', false);
+
+        $hoy = \App\Support\Fechas::hoy();
+        $this->getJson("{$url}?fecha_inicio={$hoy}&fecha_fin={$hoy}")->assertOk()
+            ->assertJsonCount(3, 'movimientos.data')->assertJsonPath('resumen.entradas', 5);
+        $this->getJson("{$url}?tipo=venta")->assertOk()
+            ->assertJsonCount(1, 'movimientos.data')->assertJsonPath('resumen.salidas_costo', 60);
+
+        $this->a->delete();
+        $this->getJson($url)->assertOk()->assertJsonPath('producto.eliminado', true);
+    }
 }

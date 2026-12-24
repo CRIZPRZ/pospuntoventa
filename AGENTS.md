@@ -708,3 +708,14 @@ php artisan migrate --force
 - Test: `tests/Feature/PagoProveedorCajaTest.php`.
 - **Bug resuelto: el corte del día sumaba dos veces las ventas de un turno entregado (2026-12-23)**: usaba como fondo inicial el del último turno, que ya trae el efectivo del anterior. Ahora `CortesController::hoy` sigue `recibida_de_caja_id` hasta el primer turno del día (dentro del filtro de cajero). Test en `CajaEntregaTurnoTest`.
 - **Reparto: fechas ya repartidas (2026-12-23)**: al elegir un periodo que ya tiene reparto, `Reparto.jsx` muestra lo guardado ("Ya repartiste…") y ofrece los días pendientes; no enseña montos ni botón de confirmar, porque parecía que se podía repartir otra vez. `GET /reparto/apartados` agrega `ciclo_anterior` (misma forma que `ciclo`, null si nunca ha recibido dinero) para que al empezar una semana en $0 se vea lo repartido la pasada. Test en `RepartoDineroTest`.
+
+## Filtro por empleado en Ventas y Reportes (2026-12-24)
+- `user_id` (quien registró la venta) en `GET /ventas` y en `reportes/general`, `ventas-por-dia`, `productos-top`, `categorias`, `marcas` y `estrellas`; se combina con los demás filtros. Lista para el selector: `GET /reportes/empleados` (`ver ventas` o `ver reportes`), solo quienes tienen ventas; no usar `/usuarios`, que exige `ver usuarios`.
+- Con empleado no hay meta (`null`) y la pantalla oculta inventario, crédito pendiente y abonos: no son de una persona (`abonos` no guarda quién lo recibió). Una devolución se resta a quien la registró.
+- Las pruebas corren en SQLite, que NO falla con una columna inexistente entre comillas (la toma como texto): revisar que la columna exista en MySQL antes de filtrar por ella.
+- Test en `ReportesCategoriaTest`.
+
+## Kardex por producto en pesos (2026-12-24)
+- `GET /api/inventario/productos/{id}/kardex` acepta `tipo`, `fecha_inicio`, `fecha_fin`, `orden=asc|desc` (default desc) y `per_page` (máx. 200). `resumen` respeta esos filtros y agrega `entradas_costo` y `salidas_costo`; `producto` agrega `categoria`, `marca`, `minimo` (propio o el general del negocio), `es_kit` y `eliminado`. `resumen.stock` siempre es la existencia actual.
+- Un movimiento sin `costo_unitario` se valúa con el precio de compra actual.
+- Test en `KardexInventarioTest`.

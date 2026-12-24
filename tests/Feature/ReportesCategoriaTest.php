@@ -180,4 +180,37 @@ class ReportesCategoriaTest extends TestCase
             ->assertJsonPath('categoria.porcentaje', 50)
             ->assertJsonPath('marca', null);
     }
+
+    public function test_filtro_por_empleado_en_reportes_y_ventas(): void
+    {
+        $empresaId = app('tenant_id');
+        $ana = User::query()->where('email', 'rep-admin@example.test')->firstOrFail();
+        $belen = User::query()->create(['name' => 'Belen', 'email' => 'belen@example.test', 'password' => 'secret123', 'empresa_id' => $empresaId]);
+        User::query()->create(['name' => 'Sin ventas', 'email' => 'nada@example.test', 'password' => 'secret123', 'empresa_id' => $empresaId]);
+        $venta = Venta::query()->create([
+            'empresa_id' => $empresaId, 'user_id' => $belen->id, 'subtotal' => 50, 'total' => 50, 'tipo_pago' => 'tarjeta', 'estado' => 'completada',
+        ]);
+        $venta->items()->create(['producto_id' => $this->viejo->id, 'nombre_producto' => 'Viejo', 'precio_unitario' => 50, 'costo_unitario' => 20, 'cantidad' => 1, 'descuento' => 0, 'subtotal' => 50]);
+
+        $de = ['user_id' => $belen->id];
+        $r = $this->llamar('general', $de);
+        $this->assertSame(1, $r['ventas']['total']);
+        $this->assertEquals(50, $r['ventas']['ingresos']);
+        $this->assertEquals(30, $r['ganancias']['ganancia_neta']);
+        $this->assertEquals(0, $r['por_pago']['efectivo']);
+        $this->assertNull($r['meta']);
+        $this->assertEquals(250, $this->llamar('general')['ventas']['ingresos']);
+
+        $this->assertEquals(50, $this->llamar('ventasPorDia', $de)[0]['monto']);
+        $this->assertCount(1, $this->llamar('productosTop', $de));
+        $this->assertEquals(1, collect($this->llamar('productosTop', $de + ['categoria_id' => $this->rezagados->id]))->firstWhere('producto', 'Viejo')['vendidos']);
+
+        \Spatie\Permission\Models\Permission::findOrCreate('ver ventas', 'web');
+        \Laravel\Sanctum\Sanctum::actingAs($ana);
+        $this->getJson('/api/reportes/empleados')->assertForbidden();
+        $ana->givePermissionTo('ver ventas');
+        $this->getJson('/api/reportes/empleados')->assertOk()->assertJsonPath('data.*.name', ['Admin', 'Belen']);
+        $this->getJson("/api/ventas?user_id={$belen->id}")->assertOk()
+            ->assertJsonCount(1, 'data')->assertJsonPath('resumen.monto', 50);
+    }
 }

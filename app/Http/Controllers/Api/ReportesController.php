@@ -28,6 +28,25 @@ class ReportesController extends Controller
         return app()->bound('sucursal_id') ? (int) app('sucursal_id') : null;
     }
 
+    /** Filtro por empleado: quien registró la venta (`ventas.user_id`). null = todos. */
+    private function empleadoId(Request $request): ?int
+    {
+        $request->validate(['user_id' => 'nullable|integer']);
+
+        return $request->filled('user_id') ? (int) $request->user_id : null;
+    }
+
+    /** Empleados con ventas en el negocio, para el filtro de Ventas y Reportes (no exige `ver usuarios`). */
+    public function empleados(Request $request)
+    {
+        abort_unless($request->user()->canAny(['ver ventas', 'ver reportes']), 403);
+
+        return response()->json(['data' => \App\Models\User::query()
+            ->where('empresa_id', $request->user()->empresa_id)
+            ->whereIn('id', Venta::query()->select('user_id'))
+            ->orderBy('name')->get(['id', 'name'])]);
+    }
+
     /**
      * IDs de productos del filtro de catálogo: categoría y/o marca (ACTUALES del
      * producto, incluye borrados para no perder su historial). null = sin filtro.
@@ -69,8 +88,10 @@ class ReportesController extends Controller
         $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
         $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
         $sucursalId = $this->sucursalId($request);
+        $empleado   = $this->empleadoId($request);
 
         $ventasQ = Venta::whereBetween('created_at', [$inicio, $fin])
+            ->when($empleado, fn ($q) => $q->where('user_id', $empleado))
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId));
 
         $catIds = $this->productoIdsCategoria($request);
@@ -153,12 +174,14 @@ class ReportesController extends Controller
         $totalCredito      = $clientes->sum('saldo_credito');
         $clientesConDeuda  = $clientes->filter(fn ($c) => (float) $c->saldo_credito > 0)->count();
 
+        // Los abonos no guardan quién los recibió: no se filtran por empleado.
         $totalAbonos = Abono::whereBetween('created_at', [$inicio, $fin])
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
             ->sum('monto');
 
         $cajasCerradas = Caja::whereBetween('abierta_at', [$inicio, $fin])
             ->where('estado', 'cerrada')
+            ->when($empleado, fn ($q) => $q->where('user_id', $empleado))
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
             ->get();
 
@@ -175,9 +198,9 @@ class ReportesController extends Controller
 
         $periodoInicio = $inicio->copy()->setTimezone(Fechas::tz())->format('Y-m-d');
         $periodoFin    = $fin->copy()->setTimezone(Fechas::tz())->format('Y-m-d');
-        // Meta de venta del periodo: solo sin filtro de categoría/marca (la meta es del total vendido)
+        // Meta de venta del periodo: solo sin filtro de categoría, marca o empleado (la meta es del total vendido)
         // y para la sucursal activa (la meta se configura por sucursal).
-        $sinFiltro = !$request->filled('categoria_id') && !$request->filled('marca_id');
+        $sinFiltro = !$request->filled('categoria_id') && !$request->filled('marca_id') && ! $empleado;
         $mismaSucursal = !$request->filled('sucursal_id') || (app()->bound('sucursal_id') && (int) app('sucursal_id') === $sucursalId);
         $meta = $sinFiltro && $mismaSucursal
             ? app(\App\Services\MetaVentaService::class)->periodo($periodoInicio, $periodoFin, (float) $totalIngresos)
@@ -237,15 +260,17 @@ class ReportesController extends Controller
         $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::haceDias(29);
         $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
         $sucursalId = $this->sucursalId($request);
+        $empleado   = $this->empleadoId($request);
         $catIds     = $this->productoIdsCategoria($request);
 
         // Por partidas: permite filtrar por categoría y sumar unidades. El día es el
         // de la VENTA (`ventas.created_at`), no el de la partida: en ventas de días
         // anteriores capturadas después la partida tiene la fecha de captura.
         // whereHas('venta') conserva el scope del tenant.
-        $ventas = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
+        $ventas = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId, $empleado) {
                 $q->where('estado', '!=', 'cancelada')
                   ->whereBetween('created_at', [$inicio, $fin])
+                  ->when($empleado, fn ($q2) => $q2->where('user_id', $empleado))
                   ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
             })
             ->when($catIds !== null, fn ($q) => $q->whereIn('producto_id', $catIds))
@@ -259,6 +284,7 @@ class ReportesController extends Controller
         if ($catIds === null) {
             $totales = Venta::where('estado', '!=', 'cancelada')
                 ->whereBetween('created_at', [$inicio, $fin])
+                ->when($empleado, fn ($q) => $q->where('user_id', $empleado))
                 ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
                 ->selectRaw(Fechas::sqlDia('created_at').' as fecha, SUM(total) as monto')
                 ->groupBy('fecha')
@@ -292,16 +318,18 @@ class ReportesController extends Controller
         $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
         $limite     = $request->integer('limite', 10);
         $sucursalId = $this->sucursalId($request);
+        $empleado   = $this->empleadoId($request);
         $catIds     = $this->productoIdsCategoria($request);
 
         if ($catIds !== null) {
-            return response()->json($this->productosDeCategoria($catIds, $inicio, $fin, $sucursalId));
+            return response()->json($this->productosDeCategoria($catIds, $inicio, $fin, $sucursalId, $empleado));
         }
 
         $top = VentaItem::selectRaw('nombre_producto, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso, AVG(precio_unitario) as precio_promedio, MAX(CASE WHEN producto_id IS NULL THEN 1 ELSE 0 END) as libre')
-            ->whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
+            ->whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId, $empleado) {
                 $q->where('estado', '!=', 'cancelada')
                   ->whereBetween('created_at', [$inicio, $fin])
+                  ->when($empleado, fn ($q2) => $q2->where('user_id', $empleado))
                   ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
             })
             ->groupBy('nombre_producto')
@@ -324,11 +352,12 @@ class ReportesController extends Controller
      * que no se vendieron, que son justo los que interesan en "rezagados"), con
      * su stock actual y lo vendido en el periodo.
      */
-    private function productosDeCategoria($catIds, Carbon $inicio, Carbon $fin, ?int $sucursalId): array
+    private function productosDeCategoria($catIds, Carbon $inicio, Carbon $fin, ?int $sucursalId, ?int $empleado): array
     {
-        $vendidos = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
+        $vendidos = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId, $empleado) {
                 $q->where('estado', '!=', 'cancelada')
                   ->whereBetween('created_at', [$inicio, $fin])
+                  ->when($empleado, fn ($q2) => $q2->where('user_id', $empleado))
                   ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
             })
             ->whereIn('producto_id', $catIds)
@@ -379,12 +408,14 @@ class ReportesController extends Controller
         $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
         $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
         $sucursalId = $this->sucursalId($request);
+        $empleado   = $this->empleadoId($request);
 
         // venta_items no tiene categoria_id (antes esta consulta tronaba con 500):
         // se agrupa por la categoría actual del producto.
-        $items = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
+        $items = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId, $empleado) {
                 $q->where('estado', '!=', 'cancelada')
                   ->whereBetween('created_at', [$inicio, $fin])
+                  ->when($empleado, fn ($q2) => $q2->where('user_id', $empleado))
                   ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
             })
             ->selectRaw('producto_id, SUM(cantidad) as total_vendido, SUM(subtotal) as total_ingreso')
@@ -423,10 +454,12 @@ class ReportesController extends Controller
         $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
         $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
         $sucursalId = $this->sucursalId($request);
+        $empleado   = $this->empleadoId($request);
 
-        $items = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId) {
+        $items = VentaItem::whereHas('venta', function ($q) use ($inicio, $fin, $sucursalId, $empleado) {
                 $q->where('estado', '!=', 'cancelada')
                   ->whereBetween('created_at', [$inicio, $fin])
+                  ->when($empleado, fn ($q2) => $q2->where('user_id', $empleado))
                   ->when($sucursalId, fn ($q2) => $q2->where('sucursal_id', $sucursalId));
             })
             ->selectRaw('producto_id, MAX(nombre_producto) as nombre, SUM(cantidad) as piezas, SUM(subtotal) as ingreso')

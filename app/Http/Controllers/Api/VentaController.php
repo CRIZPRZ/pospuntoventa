@@ -51,6 +51,10 @@ class VentaController extends Controller
             $query->where('tipo_pago', $request->tipo_pago);
         }
 
+        if ($request->filled('user_id')) {
+            $query->where('user_id', $request->integer('user_id'));
+        }
+
         if ($request->filled('estado')) {
             $query->where('estado', $request->estado);
         }

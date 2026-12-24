@@ -126,21 +126,48 @@ class InventarioController extends Controller
      */
     public function kardexProducto(Request $request, Producto $producto)
     {
-        $movs = InventarioMovimiento::with(['user:id,name', 'cambios:id,movimiento_id,cambios'])
-            ->where('producto_id', $producto->id)
-            ->orderByDesc('created_at')->orderByDesc('id')
+        $request->validate([
+            'tipo'         => ['nullable', Rule::in(InventarioMovimiento::TIPOS)],
+            'fecha_inicio' => 'nullable|date',
+            'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
+            'orden'        => 'nullable|in:asc,desc',
+            'per_page'     => 'nullable|integer|min:1|max:200',
+        ]);
+
+        $query = InventarioMovimiento::where('producto_id', $producto->id)
+            ->when($request->filled('tipo'), fn ($q) => $q->where('tipo', $request->tipo))
+            ->when($request->filled('fecha_inicio'), fn ($q) => $q->where('created_at', '>=', Fechas::inicioDia($request->fecha_inicio)))
+            ->when($request->filled('fecha_fin'), fn ($q) => $q->where('created_at', '<=', Fechas::finDia($request->fecha_fin)));
+
+        // Un movimiento sin costo guardado se valúa con el precio de compra actual (la pantalla lo marca).
+        $costo = (float) $producto->precio_compra;
+        $resumen = (clone $query)->selectRaw(
+            'SUM(CASE WHEN cantidad > 0 THEN cantidad ELSE 0 END) as entradas,
+             SUM(CASE WHEN cantidad < 0 THEN -cantidad ELSE 0 END) as salidas,
+             SUM(CASE WHEN cantidad > 0 THEN cantidad * COALESCE(costo_unitario, ?) ELSE 0 END) as entradas_costo,
+             SUM(CASE WHEN cantidad < 0 THEN -cantidad * COALESCE(costo_unitario, ?) ELSE 0 END) as salidas_costo',
+            [$costo, $costo]
+        )->first();
+
+        $orden = $request->input('orden', 'desc');
+        $movs = $query->with(['user:id,name', 'cambios:id,movimiento_id,cambios'])
+            ->orderBy('created_at', $orden)->orderBy('id', $orden)
             ->paginate($request->integer('per_page', 50));
 
-        $resumen = InventarioMovimiento::where('producto_id', $producto->id)
-            ->selectRaw('SUM(CASE WHEN cantidad > 0 THEN cantidad ELSE 0 END) as entradas, SUM(CASE WHEN cantidad < 0 THEN -cantidad ELSE 0 END) as salidas')
-            ->first();
-
         return response()->json([
-            'producto' => $producto->only(['id', 'nombre', 'codigo_barras', 'stock', 'stock_minimo', 'precio_compra', 'precio']),
+            'producto' => $producto->only(['id', 'nombre', 'codigo_barras', 'stock', 'stock_minimo', 'precio_compra', 'precio']) + [
+                'categoria' => $producto->categoria?->nombre,
+                'marca'     => $producto->marca?->nombre,
+                'minimo'    => (int) $producto->stock_minimo ?: InventarioService::stockMinimoGeneral(),
+                'es_kit'    => (bool) $producto->es_kit,
+                'eliminado' => $producto->trashed(),
+            ],
             'resumen'  => [
-                'entradas' => (int) ($resumen->entradas ?? 0),
-                'salidas'  => (int) ($resumen->salidas ?? 0),
-                'stock'    => (int) $producto->stock,
+                'entradas'       => (int) ($resumen->entradas ?? 0),
+                'salidas'        => (int) ($resumen->salidas ?? 0),
+                'entradas_costo' => round((float) ($resumen->entradas_costo ?? 0), 2),
+                'salidas_costo'  => round((float) ($resumen->salidas_costo ?? 0), 2),
+                'stock'          => (int) $producto->stock,
             ],
             'movimientos' => $movs,
         ]);

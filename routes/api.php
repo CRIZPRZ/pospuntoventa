@@ -270,6 +270,8 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
 
     // Lo más vendido: Reportes y Dashboard (permiso 'ver reportes' o 'ver dashboard', validado en el controlador)
     Route::get('reportes/estrellas', [ReportesController::class, 'estrellas']);
+    // Filtro por empleado de Ventas y Reportes ('ver ventas' o 'ver reportes', validado en el controlador)
+    Route::get('reportes/empleados', [ReportesController::class, 'empleados']);
 
 
     // Reportes
