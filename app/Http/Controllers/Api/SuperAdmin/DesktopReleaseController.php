@@ -47,6 +47,12 @@ class DesktopReleaseController extends Controller
         return response()->json(['data' => $this->service->novedades($data['version'], $data['desde'] ?? null)]);
     }
 
+    /** Versión publicada, para el pie del menú en la web. */
+    public function version()
+    {
+        return response()->json(['version' => $this->service->vigente()?->version]);
+    }
+
     public function store(Request $request)
     {
         $data = $request->validate([

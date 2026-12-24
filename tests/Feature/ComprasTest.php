@@ -194,10 +194,54 @@ class ComprasTest extends TestCase
         $this->assertSame(0, $r->json('resumen.sin_costo'));
     }
 
+    public function test_productos_negados_entran_a_la_sugerencia_y_se_cierran_al_llegar(): void
+    {
+        $agotado = $this->producto('Rímel', 0);
+        $kit = Producto::query()->create(['nombre' => 'Kit', 'precio' => 1, 'es_kit' => true]);
+        $url = '/api/inventario/negados';
+        $this->postJson($url, ['piezas' => 1])->assertStatus(422);
+        $this->postJson($url, ['producto_id' => $kit->id, 'piezas' => 1])->assertStatus(422);
+
+        $this->assertArrayNotHasKey('Rímel', $this->sugerido());
+        $this->postJson($url, ['producto_id' => $agotado->id, 'piezas' => 2])->assertCreated();
+        $this->postJson($url, ['nombre' => ' rímel ', 'piezas' => 3])->assertCreated()->assertJsonPath('producto_id', $agotado->id);
+        $this->postJson($url, ['nombre' => 'Delineador verde', 'piezas' => 1])->assertCreated();
+        $this->postJson($url, ['nombre' => 'delineador VERDE', 'piezas' => 1])->assertCreated();
+        $this->getJson($url)->assertOk()->assertJsonCount(2)->assertJsonFragment(['nombre' => 'Rímel', 'piezas' => 5, 'veces' => 2])
+            ->assertJsonFragment(['nombre' => 'Delineador verde', 'piezas' => 2, 'producto' => null]);
+
+        // Sin ventas en el periodo, pero lo pidieron: se sugieren esas piezas.
+        $s = $this->sugerido()['Rímel'];
+        $this->assertSame([5, 0, ['piezas' => 5, 'veces' => 2]], [$s['pedir'], $s['por_semana'], $s['negadas']]);
+
+        // Cancelar una venta no es mercancía nueva; una entrada sí. Dar de alta el que no existía también lo quita.
+        InventarioService::con(['tipo' => 'cancelacion'], fn () => $agotado->fresh()->increment('stock'));
+        $this->getJson($url)->assertJsonCount(2);
+        $this->postJson('/api/inventario/entradas', ['items' => [['producto_id' => $agotado->id, 'cantidad' => 5]]])->assertCreated();
+        $this->getJson($url)->assertJsonCount(1);
+        $this->producto('Delineador Verde', 4);
+        $this->getJson($url)->assertJsonCount(0);
+
+        $id = $this->postJson($url, ['nombre' => 'Otro', 'piezas' => 1])->json('id');
+        $this->postJson("{$url}/{$id}/quitar")->assertOk();
+        $this->getJson($url)->assertJsonCount(0);
+    }
+
+    public function test_el_cajero_anota_negados_pero_no_administra_la_lista(): void
+    {
+        $cajero = User::query()->create(['name' => 'C', 'email' => 'caj@example.test', 'password' => 'secret123', 'empresa_id' => $this->empresa->id]);
+        $cajero->givePermissionTo(Permission::findOrCreate('realizar ventas', 'web'));
+        Sanctum::actingAs($cajero);
+        $id = $this->postJson('/api/inventario/negados', ['nombre' => 'Algo', 'piezas' => 1])->assertCreated()->json('id');
+        $this->postJson("/api/inventario/negados/{$id}/quitar")->assertForbidden();
+        app()->instance('tenant_id', $this->empresa->id + 1);
+        $this->assertSame(0, \App\Models\ProductoNegado::count());
+    }
+
     public function test_requiere_permiso(): void
     {
         Sanctum::actingAs(User::query()->create(['name' => 'C', 'email' => 'c@example.test', 'password' => 'secret123', 'empresa_id' => $this->empresa->id]));
-        foreach (['compras', 'estancada', 'pedidos-proveedor'] as $ruta) {
+        foreach (['compras', 'estancada', 'pedidos-proveedor', 'negados'] as $ruta) {
             $this->getJson("/api/inventario/{$ruta}")->assertForbidden();
         }
     }

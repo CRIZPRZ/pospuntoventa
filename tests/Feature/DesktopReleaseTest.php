@@ -167,6 +167,7 @@ class DesktopReleaseTest extends TestCase
         $vieja = $this->borrador('1.0.3');
         foreach (['1.0.4', '1.0.5', '1.0.10'] as $v) {
             $this->postJson('/api/superadmin/desktop-releases/' . $this->borrador($v) . '/publicar', ['porcentaje' => 100])->assertOk();
+            $this->getJson('/api/desktop-releases/version')->assertOk()->assertExactJson(['version' => $v]);
         }
         Storage::disk('public')->assertMissing('desktop/EventPOS-Installer-1.0.2.exe');
         Storage::disk('public')->assertExists('desktop/EventPOS-Installer-1.0.4.exe');

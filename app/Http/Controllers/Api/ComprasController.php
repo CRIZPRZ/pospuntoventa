@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use App\Http\Controllers\Controller;
 use App\Models\PedidoProveedor;
 use App\Models\Producto;
+use App\Models\ProductoNegado;
 use App\Models\Proveedor;
 use App\Services\ComprasService;
 use App\Services\MercadoLibreService;
@@ -104,6 +105,43 @@ class ComprasController extends Controller
         abort_if(! $hecho, 422, 'Ese pedido ya no está pendiente.');
 
         return response()->json(['message' => 'Pedido cancelado']);
+    }
+
+    /** GET /api/inventario/negados — lo que pidieron y no había. */
+    public function negados(Request $request)
+    {
+        abort_unless($request->user()->canAny(['ver productos', 'registrar entradas', 'gestionar productos']), 403, 'No tienes permiso para ver los productos negados.');
+
+        return response()->json($this->compras->negados($this->sucursalId()));
+    }
+
+    /** POST /api/inventario/negados {producto_id? | nombre, piezas} — lo anota quien atiende en la caja. */
+    public function anotarNegado(Request $request)
+    {
+        abort_unless($request->user()->canAny(['realizar ventas', 'registrar entradas', 'gestionar productos']), 403, 'No tienes permiso para anotar productos negados.');
+        $data = $request->validate([
+            'producto_id' => ['nullable', 'integer'],
+            'nombre'      => ['required_without:producto_id', 'nullable', 'string', 'max:150'],
+            'piezas'      => ['required', 'integer', 'min:1', 'max:1000'],
+        ], ['nombre.required_without' => 'Escribe qué producto te pidieron.']);
+
+        $productos = $this->applySucursalScope(Producto::where('es_kit', false));
+        $producto = ! empty($data['producto_id'])
+            ? $productos->find($data['producto_id'])
+            // Escrito a mano, pero igual a uno del catálogo: se liga para que salga con su proveedor y costo.
+            : $productos->whereRaw('LOWER(nombre) = ?', [mb_strtolower(trim($data['nombre']))])->first();
+        abort_if(! empty($data['producto_id']) && ! $producto, 422, 'Ese producto ya no existe o es un kit. Anota la pieza que faltó.');
+
+        return response()->json($this->compras->anotarNegado($producto, $data['nombre'] ?? '', $data['piezas'], $this->sucursalId(), $request->user()->id), 201);
+    }
+
+    /** POST /api/inventario/negados/{negado}/quitar — ya no hace falta comprarlo. */
+    public function quitarNegado(Request $request, int $negado)
+    {
+        $this->puedeSurtir($request);
+        $this->applySucursalScope(ProductoNegado::pendientes())->findOrFail($negado)->update(['cerrado_at' => now()]);
+
+        return response()->json(['message' => 'Quitado de la lista']);
     }
 
     private function puedeSurtir(Request $request): void

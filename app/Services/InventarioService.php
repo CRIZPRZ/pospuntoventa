@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Cache;
 use App\Models\EntradaMercancia;
 use App\Models\InventarioMovimiento;
 use App\Models\Producto;
+use App\Models\ProductoNegado;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -113,6 +114,10 @@ class InventarioService
         ]);
         if (self::$movimientos) {
             self::$movimientos[array_key_last(self::$movimientos)][$producto->id] = $movimiento->id;
+        }
+        // Una cancelación o devolución no cuenta: es la misma pieza, no mercancía nueva.
+        if ($delta > 0 && $despues > 0 && in_array($movimiento->tipo, ['inicial', 'entrada', 'ajuste', 'importacion'], true)) {
+            ProductoNegado::cerrarPorLlegada($producto);
         }
     }
 

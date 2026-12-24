@@ -105,6 +105,9 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
 
     // Qué comprar, pedidos a proveedores y mercancía estancada (permisos en el controlador)
     Route::get('inventario/compras', [ComprasController::class, 'sugerencia']);
+    Route::get('inventario/negados', [ComprasController::class, 'negados']);
+    Route::post('inventario/negados', [ComprasController::class, 'anotarNegado']);
+    Route::post('inventario/negados/{negado}/quitar', [ComprasController::class, 'quitarNegado'])->whereNumber('negado');
     Route::get('inventario/estancada', [ComprasController::class, 'estancada']);
     Route::get('inventario/pedidos-proveedor', [ComprasController::class, 'pedidos']);
     Route::post('inventario/pedidos-proveedor', [ComprasController::class, 'guardarPedido']);
@@ -486,6 +489,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
 });
 
 // Borrador del instalable: enlace firmado que entrega el panel de superadmin (vence en 2 h).
+Route::get('desktop-releases/version', [DesktopReleaseController::class, 'version'])->middleware('throttle:60,1');
 Route::get('desktop-releases/novedades', [DesktopReleaseController::class, 'novedades'])->middleware('throttle:60,1');
 Route::get('desktop-releases/{release}/borrador', [DesktopReleaseController::class, 'descargarBorrador'])
     ->middleware(['signed:relative', 'throttle:20,1'])->name('desktop-releases.borrador');

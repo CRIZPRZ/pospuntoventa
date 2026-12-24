@@ -78,6 +78,23 @@ class PromocionesTest extends TestCase
         $this->assertSame(0, Promocion::count());
     }
 
+    public function test_descuento_por_monto_de_compra(): void
+    {
+        $this->user->givePermissionTo('gestionar promociones');
+        $d = ['nombre' => 'Compra grande', 'tipo' => 'compra_minima', 'lleva' => null, 'paga' => null, 'minimo' => 500];
+        $this->postJson('/api/promociones', $this->datos($d))->assertStatus(422);
+        $this->postJson('/api/promociones', $this->datos($d + ['porcentaje' => 10, 'monto' => 50]))->assertStatus(422);
+        $this->postJson('/api/promociones', $this->datos($d + ['monto' => 500]))->assertStatus(422);
+        $this->postJson('/api/promociones', $this->datos(['minimo' => null, 'monto' => 50] + $d))->assertStatus(422);
+        $id = $this->postJson('/api/promociones', $this->datos($d + ['monto' => 50]))->assertCreated()->json('id');
+        $this->putJson("/api/promociones/{$id}", $this->datos($d + ['porcentaje' => 10]))->assertOk()
+            ->assertJsonPath('monto', null)->assertJsonPath('porcentaje', 10)->assertJsonPath('minimo', 500);
+
+        // Las cajas con una versión anterior no la reciben: su POS falla con un tipo que no conoce.
+        $this->getJson('/api/promociones/pos')->assertOk()->assertJsonCount(0);
+        $this->getJson('/api/promociones/pos?compra_minima=1')->assertOk()->assertJsonCount(1)->assertJsonPath('0.minimo', 500);
+    }
+
     public function test_la_venta_guarda_la_promocion_y_la_devolucion_regresa_lo_pagado(): void
     {
         $this->user->givePermissionTo('gestionar promociones');

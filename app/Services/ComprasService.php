@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\PedidoProveedor;
 use App\Models\Producto;
+use App\Models\ProductoNegado;
 use App\Support\Fechas;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
@@ -37,30 +38,35 @@ class ComprasService
         $primeraDelNegocio = $this->ventas($empresaId, $sucursalId)->min('v.created_at');
         $enCamino = $this->enCamino($sucursalId);
         $general = InventarioService::stockMinimoGeneral($empresaId);
+        $negados = $this->pendientesNegados($sucursalId)->whereNotNull('producto_id')->get()->keyBy('producto_id');
 
         $productos = $this->surtibles($sucursalId)
-            ->whereIn('id', $vendido->filter(fn ($v) => $v['piezas'] > 0)->keys())
+            ->whereIn('id', $vendido->filter(fn ($v) => $v['piezas'] > 0)->keys()->merge($negados->keys()))
             ->with(['proveedor:id,nombre,telefono', 'proveedores:id,nombre', 'categoria:id,nombre'])
             ->get(['id', 'nombre', 'codigo_barras', 'categoria_id', 'proveedor_id', 'precio_compra', 'stock', 'stock_minimo', 'created_at']);
         $agotado = $this->diasAgotado($empresaId, $productos, $desde);
 
-        $lista = $productos->map(function (Producto $p) use ($vendido, $primeraDelNegocio, $desde, $agotado, $enCamino, $general, $diasCompra) {
-            $v = $vendido[$p->id];
+        $lista = $productos->map(function (Producto $p) use ($vendido, $primeraDelNegocio, $desde, $agotado, $enCamino, $general, $diasCompra, $negados) {
+            $v = $vendido[$p->id] ?? ['piezas' => 0];
             // Desde cuándo se pudo vender: ni antes de darlo de alta ni antes de empezar a usar el sistema
             // (las ventas capturadas después pueden ser anteriores al alta).
-            $inicio = max($desde, min(max($p->created_at, Carbon::parse($primeraDelNegocio)), Carbon::parse($v['primera'])));
-            $dias = max(self::MIN_DIAS, $inicio->diffInDays(now()) - ($agotado[$p->id] ?? 0));
-            $ritmo = $v['piezas'] / $dias;
+            $ritmo = 0;
+            if ($v['piezas'] > 0) {
+                $inicio = max($desde, min(max($p->created_at, Carbon::parse($primeraDelNegocio)), Carbon::parse($v['primera'])));
+                $dias = max(self::MIN_DIAS, $inicio->diffInDays(now()) - ($agotado[$p->id] ?? 0));
+                $ritmo = $v['piezas'] / $dias;
+            }
             $stock = max(0, (int) $p->stock);
             $camino = $enCamino[$p->id] ?? 0;
-            $necesita = max((int) ceil(round($ritmo * $diasCompra, 4)), $p->stockMinimoEfectivo($general));
+            $necesita = max((int) ceil(round($ritmo * $diasCompra, 4)), $p->stockMinimoEfectivo($general), $negados[$p->id]->piezas ?? 0);
 
             return [
                 'id' => $p->id, 'nombre' => $p->nombre, 'codigo_barras' => $p->codigo_barras, 'categoria' => $p->categoria?->nombre,
                 'stock' => (int) $p->stock, 'precio_compra' => (float) $p->precio_compra,
                 'proveedor_id' => $p->proveedor?->id, 'proveedor' => $p->proveedor?->only(['id', 'nombre', 'telefono']),
                 'proveedores' => $p->proveedores,
-                'vendidas' => $v['piezas'], 'por_semana' => round($ritmo * 7, 1), 'dura_dias' => (int) floor($stock / $ritmo),
+                'vendidas' => max(0, $v['piezas']), 'por_semana' => round($ritmo * 7, 1), 'dura_dias' => $ritmo > 0 ? (int) floor($stock / $ritmo) : ($stock > 0 ? null : 0),
+                'negadas' => isset($negados[$p->id]) ? $negados[$p->id]->only(['piezas', 'veces']) : null,
                 'en_camino' => $camino, 'pedir' => max(0, $necesita - $stock - $camino),
             ];
         })->where('pedir', '>', 0)->sortBy([['dura_dias', 'asc'], ['vendidas', 'desc']])->values();
@@ -71,8 +77,42 @@ class ComprasService
             'dias_con_datos' => $vendido->isNotEmpty() && $primeraDelNegocio ? (int) min($diasVenta, Carbon::parse($primeraDelNegocio)->diffInDays(now())) : 0,
             // Agotados que no se vendieron en el periodo: no hay con qué sugerir cuántos.
             'agotados_sin_ventas' => $this->surtibles($sucursalId)->where('stock', '<=', 0)
-                ->pluck('id')->reject(fn ($id) => ($vendido[$id]['piezas'] ?? 0) > 0 || isset($enCamino[$id]))->count(),
+                ->pluck('id')->reject(fn ($id) => ($vendido[$id]['piezas'] ?? 0) > 0 || isset($enCamino[$id]) || isset($negados[$id]))->count(),
         ];
+    }
+
+    /** Lo que han pedido y no había, lo más pedido primero. `producto` null = no está en Productos. */
+    public function negados(?int $sucursalId): Collection
+    {
+        $enCamino = $this->enCamino($sucursalId);
+
+        return $this->pendientesNegados($sucursalId)->with('producto:id,nombre,stock')->orderByDesc('veces')->orderByDesc('updated_at')->get()
+            ->map(fn (ProductoNegado $n) => $n->only(['id', 'piezas', 'veces', 'updated_at']) + [
+                'nombre' => $n->producto?->nombre ?? $n->nombre, 'producto' => $n->producto, 'en_camino' => $enCamino[$n->producto_id] ?? 0,
+            ]);
+    }
+
+    /** Anota un producto negado. Si ya estaba pendiente suma las piezas en vez de repetirlo. */
+    public function anotarNegado(?Producto $producto, string $nombre, int $piezas, ?int $sucursalId, int $userId): ProductoNegado
+    {
+        $nombre = trim($producto?->nombre ?? $nombre);
+        $q = $this->pendientesNegados($sucursalId);
+
+        return DB::transaction(function () use ($q, $producto, $nombre, $piezas, $userId) {
+            $previo = ($producto ? $q->where('producto_id', $producto->id)
+                : $q->whereNull('producto_id')->whereRaw('LOWER(nombre) = ?', [mb_strtolower($nombre)]))->lockForUpdate()->first();
+            if (! $previo) {
+                return ProductoNegado::create(['producto_id' => $producto?->id, 'nombre' => $nombre, 'piezas' => $piezas, 'user_id' => $userId]);
+            }
+            $previo->update(['piezas' => $previo->piezas + $piezas, 'veces' => $previo->veces + 1, 'user_id' => $userId]);
+
+            return $previo;
+        });
+    }
+
+    private function pendientesNegados(?int $sucursalId)
+    {
+        return ProductoNegado::pendientes()->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId));
     }
 
     /** Productos con existencia que no se han vendido en $dias o más. */
