@@ -252,10 +252,9 @@ class ReportesCategoriaTest extends TestCase
         $this->assertEquals(['compras' => 1, 'total' => 200], $c['sin_cliente']);
     }
 
-    public function test_horas_empleados_proveedores_y_gastos(): void
+    public function test_horas_empleados_y_proveedores(): void
     {
         $empresaId = app('tenant_id');
-        $admin = User::query()->first();
         $ana = User::query()->create(['name' => 'Ana', 'email' => 'ana-rep@example.test', 'password' => 'secret123', 'empresa_id' => $empresaId]);
         $venta = function (string $local, float $total, array $extra = []) use ($empresaId, $ana) {
             $v = Venta::query()->create($extra + ['empresa_id' => $empresaId, 'user_id' => $ana->id, 'subtotal' => $total, 'total' => $total, 'tipo_pago' => 'efectivo', 'estado' => 'completada']);
@@ -292,26 +291,5 @@ class ReportesCategoriaTest extends TestCase
         $this->viejo->update(['proveedor_id' => $prov->id]);
         $p = $this->llamar('proveedoresReporte');
         $this->assertEqualsCanonicalizing(['Mayorista', 'Sin proveedor'], array_column($p, 'nombre'));
-
-        $sucursal = \App\Models\Sucursal::query()->create(['empresa_id' => $empresaId, 'nombre' => 'Centro']);
-        $fondo = \App\Models\FondoCaja::query()->create(['empresa_id' => $empresaId, 'sucursal_id' => $sucursal->id, 'nombre' => 'Dueño', 'solo_admin' => true]);
-        $gasto = fn (array $d) => \App\Models\MovimientoCaja::query()->create($d + ['empresa_id' => $empresaId, 'sucursal_id' => $sucursal->id, 'tipo' => 'gasto', 'monto' => 10])
-            ->forceFill(['created_at' => \Carbon\Carbon::parse('2026-03-02 20:00', Fechas::tz())->utc()])->save();
-        $gasto(['motivo' => 'Luz']);
-        $gasto(['motivo' => ' luz ', 'monto' => 15]);
-        $gasto(['motivo' => 'Renta', 'monto' => 100, 'origen_fondo_id' => $fondo->id]);
-        $gasto(['motivo' => 'Error', 'monto' => 999, 'cancelado_at' => now()]);
-        $gasto(['tipo' => 'traspaso', 'monto' => 999]);
-
-        $g = $pedir('gastosReporte', $ana);
-        $this->assertEquals(25, $g['total']);
-        $this->assertTrue($g['ocultos']);
-        $this->assertEquals([['motivo' => 'Luz', 'cantidad' => 2, 'monto' => 25]], $g['por_motivo']);
-
-        \Spatie\Permission\Models\Role::findOrCreate('admin', 'web');
-        $admin->assignRole('admin');
-        $g = $pedir('gastosReporte', $admin);
-        $this->assertEquals(125, $g['total']);
-        $this->assertFalse($g['ocultos']);
     }
 }

@@ -703,8 +703,7 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
 - `GET /api/reportes/clientes` (`ver reportes`): los 50 que más compraron, con `compras` (sin contar devoluciones), `total` (devoluciones ya restadas), `promedio` y `ultima_compra` (de siempre, no solo del periodo), más `sin_cliente`.
 - Con periodos largos ("Este año") `general` lee filas sin modelos y usa `whereIntegerInRaw`: MySQL no acepta más de 65,535 parámetros por consulta. No volver a `whereIn` con ids de ventas.
 - Test en `ReportesCategoriaTest`.
-- **Horas, empleados, proveedor y gastos (2026-12-24)**, todos con `ver reportes`:
+- **Horas, empleados y proveedor (2026-12-24)**, todos con `ver reportes`:
   - `GET /api/reportes/horas`: ventas por día de la semana y hora del negocio. No resta devoluciones. Las capturadas después (`capturada_at`) cuentan en el día, no en la hora (`sin_hora`). `promedio` divide entre las veces que cayó ese día en el periodo, desde la primera venta y sin días futuros.
   - `GET /api/reportes/por-empleado`: por `ventas.user_id`; una devolución se resta a quien la registró.
   - `GET /api/reportes/proveedores`: por el proveedor PRINCIPAL actual, igual que Cortes.
-  - `GET /api/reportes/gastos`: movimientos de caja tipo `gasto` no cancelados, por motivo. La "ganancia real" de la pantalla es `ganancia_neta` menos este total. No restar pagos a proveedores (el costo ya está en la ganancia) ni los apartados de Reparto (son solo registro). Los gastos de cajas `solo_admin` solo se le mandan al admin; a los demás, `ocultos: true`.

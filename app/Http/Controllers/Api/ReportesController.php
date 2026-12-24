@@ -579,46 +579,6 @@ class ReportesController extends Controller
     }
 
     /**
-     * Gastos registrados en las cajas durante el periodo, por motivo. Los pagos a proveedores no van
-     * aquí: el costo de la mercancía ya se resta en la ganancia y contarlos sería restarla dos veces.
-     * Los de una caja `solo_admin` solo los ve el admin; a los demás se les avisa que faltan.
-     */
-    public function gastosReporte(Request $request)
-    {
-        $request->validate([
-            'fecha_inicio' => 'nullable|date',
-            'fecha_fin'    => 'nullable|date|after_or_equal:fecha_inicio',
-        ]);
-        $inicio     = $request->filled('fecha_inicio') ? Fechas::inicioDia($request->fecha_inicio) : Fechas::inicioMes();
-        $fin        = $request->filled('fecha_fin')    ? Fechas::finDia($request->fecha_fin)      : Fechas::finDia();
-        $sucursalId = $this->sucursalId($request);
-
-        $gastos = \App\Models\MovimientoCaja::with('origenFondo:id,solo_admin')
-            ->where('tipo', 'gasto')->whereNull('cancelado_at')
-            ->whereBetween('created_at', [$inicio, $fin])
-            ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
-            ->get(['id', 'origen_fondo_id', 'monto', 'motivo']);
-
-        $ocultos = false;
-        if (! $request->user()?->hasRole('admin')) {
-            [$reservados, $gastos] = $gastos->partition(fn ($g) => (bool) $g->origenFondo?->solo_admin);
-            $ocultos = $reservados->isNotEmpty();
-        }
-
-        return response()->json([
-            'total'      => round((float) $gastos->sum('monto'), 2),
-            'cantidad'   => $gastos->count(),
-            'ocultos'    => $ocultos,
-            'por_motivo' => $gastos->groupBy(fn ($g) => mb_strtolower(trim((string) $g->motivo)))
-                ->map(fn ($g) => [
-                    'motivo'   => trim((string) $g->first()->motivo) ?: 'Sin motivo',
-                    'cantidad' => $g->count(),
-                    'monto'    => round((float) $g->sum('monto'), 2),
-                ])->sortByDesc('monto')->values(),
-        ]);
-    }
-
-    /**
      * Quién compra más en el periodo: compras (sin contar devoluciones), total (ya con las
      * devoluciones restadas) y la última compra de siempre, no solo la del periodo.
      */
