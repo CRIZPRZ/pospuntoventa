@@ -93,9 +93,7 @@ return [
     'mercadolibre' => [
         'client_id' => env('MELI_CLIENT_ID'),
         'client_secret' => env('MELI_CLIENT_SECRET'),
-        'site_id' => env('MELI_SITE_ID', 'MLM'),
         'callback_url' => env('MELI_CALLBACK_URL'),
-        'usd_rate' => env('MELI_USD_RATE', 0.05),
     ],
 
     'whatsapp' => [

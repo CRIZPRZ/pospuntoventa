@@ -9,7 +9,6 @@ use App\Models\Producto;
 use App\Models\ProductoNegado;
 use App\Models\Proveedor;
 use App\Services\ComprasService;
-use App\Services\MercadoLibreService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -78,7 +77,7 @@ class ComprasController extends Controller
     }
 
     /** POST /api/inventario/pedidos-proveedor/{pedido}/recibir {items: [{producto_id, cantidad, costo_unitario?}], actualizar_costo?} */
-    public function recibir(Request $request, int $pedido, MercadoLibreService $meli)
+    public function recibir(Request $request, int $pedido)
     {
         $this->puedeSurtir($request);
         $pedido = $this->applySucursalScope(PedidoProveedor::query())->findOrFail($pedido);
@@ -91,7 +90,6 @@ class ComprasController extends Controller
         abort_if(Producto::whereIn('id', $ids)->count() !== count($ids), 422, 'Uno de los productos se eliminó del catálogo. Ponlo en 0 para continuar.');
 
         $pedido = $this->compras->recibir($pedido, $items, (bool) ($data['actualizar_costo'] ?? false), $request->user()->id);
-        $meli->syncExistencias($ids);
 
         return response()->json($pedido);
     }

@@ -4,10 +4,14 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Producto;
+use App\Jobs\ProcesarAvisoMercadoLibre;
+use App\Models\MeliOrden;
+use App\Models\MercadoLibreConfig;
 use App\Models\ProductoMeli;
 use App\Models\ProductoMeliKit;
 use App\Services\MercadoLibreService;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\Log;
 
 class MercadoLibreController extends Controller
@@ -23,33 +27,23 @@ class MercadoLibreController extends Controller
 
     public function config()
     {
-        $config = \App\Models\MercadoLibreConfig::first();
-
-        if (!$config) {
-            return response()->json([
-                'connected' => false,
-                'client_id' => config('services.mercadolibre.client_id', ''),
-                'site_id' => config('services.mercadolibre.site_id', 'MLM'),
-            ]);
-        }
-
-        $sandboxMode = $config->sandbox_mode ?? false;
+        $config = MercadoLibreConfig::first();
 
         return response()->json([
-            'connected' => $sandboxMode ? (bool) $config->test_access_token : $config->active,
-            'client_id' => $config->client_id,
-            'site_id' => $config->site_id,
-            'seller_id' => $config->seller_id,
-            'seller_name' => $config->seller_name,
-            'token_expires_at' => $config->token_expires_at,
-            'token_valid' => $config->hasValidToken(),
-            'test_token_valid' => $config->hasValidTestToken(),
-            'test_token_expires_at' => $config->test_token_expires_at,
-            'auto_sync_stock' => $config->auto_sync_stock,
-            'auto_publish' => $config->auto_publish,
-            'callback_url' => $config->callback_url,
-            'sandbox_mode' => $sandboxMode,
-            'test_user' => $config->test_user,
+            'connected' => $this->meliService->isConnected(),
+            'app_central' => MercadoLibreService::appCentral(),
+            // Sin aplicación de EventPOS, el negocio usa la suya.
+            'client_id' => $config?->client_id,
+            'callback_url' => $config?->callback_url ?: MercadoLibreService::urlRegreso(),
+            'webhook_url' => rtrim((string) config('app.url'), '/') . '/api/mercado-libre/webhook',
+            'site_id' => $config->site_id ?? 'MLM',
+            'seller_id' => $config?->seller_id,
+            'seller_name' => $config?->seller_name,
+            'error' => $config?->error,
+            'token_valid' => (bool) $config?->hasValidToken(),
+            'auto_sync_stock' => $config->auto_sync_stock ?? true,
+            'conectado_at' => $config?->conectado_at,
+            'ordenes_revisadas_at' => $config?->ordenes_revisadas_at,
             'total_published' => ProductoMeli::where('status', 'active')->count(),
         ]);
     }
@@ -57,24 +51,20 @@ class MercadoLibreController extends Controller
     public function saveConfig(Request $request)
     {
         $data = $request->validate([
-            'client_id' => 'required|string',
-            'client_secret' => 'required|string',
-            'site_id' => 'required|string|in:MLM,MLB,MLC,MCO,MLA,MLU',
-            'callback_url' => 'nullable|url',
+            'client_id' => 'nullable|string|max:255',
+            'client_secret' => 'nullable|required_with:client_id|string|max:255',
+            'callback_url' => 'nullable|url|max:255',
             'auto_sync_stock' => 'boolean',
-            'auto_publish' => 'boolean',
-            'sandbox_mode' => 'boolean',
         ]);
-
-        $config = \App\Models\MercadoLibreConfig::first();
-
-        if ($config) {
-            $config->update($data);
-        } else {
-            $config = \App\Models\MercadoLibreConfig::create(array_merge($data, [
-                'auto_sync_stock' => $data['auto_sync_stock'] ?? true,
-                'auto_publish' => $data['auto_publish'] ?? false,
-            ]));
+        if (MercadoLibreService::appCentral()) {
+            unset($data['client_id'], $data['client_secret'], $data['callback_url']);
+        }
+        $config = MercadoLibreConfig::firstOrNew();
+        $antes = (bool) $config->auto_sync_stock;
+        $config->fill($data)->save();
+        // Al volver a encender el envío, Mercado Libre se quedó con existencias viejas.
+        if (! $antes && $config->auto_sync_stock && $config->active) {
+            (new MercadoLibreService($config))->syncAllStock();
         }
 
         return response()->json(['message' => 'Configuración guardada']);
@@ -84,65 +74,73 @@ class MercadoLibreController extends Controller
 
     public function authUrl(Request $request)
     {
-        $config = \App\Models\MercadoLibreConfig::first();
-        $redirectUri = $config?->callback_url ?? $request->input('redirect_uri', config('app.url') . '/api/mercado-libre/callback');
-        $url = $this->meliService->getAuthUrl($redirectUri);
-
-        return response()->json(['auth_url' => $url]);
+        try {
+            return response()->json(['auth_url' => $this->meliService->getAuthUrl((int) $request->user()->empresa_id)]);
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
     }
 
+    /** Regreso de Mercado Libre: sin sesión. El negocio sale de `state`, de un solo uso. */
     public function callback(Request $request)
     {
-        $code = $request->input('code');
-        $config = \App\Models\MercadoLibreConfig::first();
-        $redirectUri = $config?->callback_url ?? config('app.url') . '/api/mercado-libre/callback';
-
-        if (!$code) {
-            $error = $request->input('error') ?? 'Código de autorización no recibido';
-            // Redirigir al frontend con error
-            $frontendUrl = str_replace('/api/mercado-libre/callback', '', $redirectUri);
-            return redirect($frontendUrl . '/mercadolibre?error=' . urlencode($error));
+        $pantalla = config('app.frontend_url') . '/mercadolibre';
+        if (! $request->filled('code')) {
+            return redirect($pantalla . '?error=' . urlencode('No se autorizó la conexión.'));
         }
-
         try {
-            $result = $this->meliService->exchangeCode($code, $redirectUri);
+            MercadoLibreService::conectar((string) $request->input('code'), (string) $request->input('state'));
 
-            // Redirigir al frontend con éxito
-            $frontendUrl = str_replace('/api/mercado-libre/callback', '', $redirectUri);
-            return redirect($frontendUrl . '/mercadolibre?connected=1');
-        } catch (\Exception $e) {
-            $frontendUrl = str_replace('/api/mercado-libre/callback', '', $redirectUri);
-            return redirect($frontendUrl . '/mercadolibre?error=' . urlencode($e->getMessage()));
+            return redirect($pantalla . '?connected=1');
+        } catch (\RuntimeException $e) {
+            return redirect($pantalla . '?error=' . urlencode($e->getMessage()));
+        } catch (\Throwable $e) {
+            Log::error('ml.callback_error', ['error' => mb_substr($e->getMessage(), 0, 300)]);
+
+            return redirect($pantalla . '?error=' . urlencode('No se pudo conectar. Intenta de nuevo.'));
         }
     }
 
+    /** Se conservan las ligas y la cuenta: al reconectar la misma todo sigue igual. */
     public function disconnect()
     {
-        $config = \App\Models\MercadoLibreConfig::first();
-        if ($config) {
-            if ($config->sandbox_mode) {
-                $config->update([
-                    'test_access_token' => null,
-                    'test_refresh_token' => null,
-                    'test_token_expires_at' => null,
-                ]);
-            } else {
-                $config->update(['active' => false, 'access_token' => null, 'refresh_token' => null]);
-            }
-        }
+        MercadoLibreConfig::first()?->update(['active' => false, 'access_token' => null, 'refresh_token' => null, 'token_expires_at' => null, 'error' => null]);
 
         return response()->json(['message' => 'Desconectado de Mercado Libre']);
     }
 
-    public function refresh()
+    // ==================== Ventas ====================
+
+    public function ordenes(Request $request)
     {
-        $result = $this->meliService->refreshToken();
+        // Últimos 30 días. La ganancia solo cuenta lo ligado: sin producto no se conoce su costo.
+        $mes = MeliOrden::whereNotNull('descontada_at')->whereNull('regresada_at')->where('status', 'paid')
+            ->where('fecha', '>=', now()->subDays(30))->get(['total', 'comision', 'items']);
+        $completas = $mes->filter(fn ($o) => collect($o->items)->every(fn ($i) => $i['piezas'] !== []));
+        $costo = $completas->sum(fn ($o) => collect($o->items)->flatMap(fn ($i) => $i['piezas'])->sum(fn ($p) => $p['cantidad'] * ($p['costo'] ?? 0)));
 
-        if (!$result) {
-            return response()->json(['message' => 'No se pudo refrescar el token. Reconecta la cuenta.'], 400);
+        return response()->json(MeliOrden::latest('fecha')->latest('id')->paginate(min(100, max(1, $request->integer('per_page', 20))))->toArray() + [
+            'resumen' => [
+                'ventas' => $mes->count(), 'vendido' => round($mes->sum('total'), 2), 'comision' => round($mes->sum('comision'), 2),
+                'ganancia' => round($completas->sum('total') - $completas->sum('comision') - $costo, 2),
+                'sin_costo' => $mes->count() - $completas->count(),
+            ],
+        ]);
+    }
+
+    /** Traer ahora las ventas nuevas sin esperar el aviso. */
+    public function revisar()
+    {
+        if (! $this->meliService->isConnected()) {
+            return response()->json(['message' => 'Mercado Libre no está conectado'], 422);
         }
+        try {
+            return response()->json(['revisadas' => $this->meliService->revisarOrdenes()]);
+        } catch (\Throwable $e) {
+            Log::error('ml.revisar_error', ['error' => mb_substr($e->getMessage(), 0, 300)]);
 
-        return response()->json(['message' => 'Token actualizado']);
+            return response()->json(['message' => 'No se pudieron traer las ventas. Intenta en un minuto.'], 422);
+        }
     }
 
     // ==================== Products ====================
@@ -294,10 +292,9 @@ class MercadoLibreController extends Controller
             return response()->json(['message' => 'Mercado Libre no está conectado'], 400);
         }
 
-        $success = $this->meliService->updateStock($producto);
-
-        if (!$success) {
-            return response()->json(['message' => 'No se encontró publicación de ML para este producto'], 404);
+        abort_unless(MercadoLibreService::publicacionesDe($producto->id)->exists(), 404, 'Este producto no está ligado a Mercado Libre.');
+        if (! $this->meliService->updateStock($producto)) {
+            return response()->json(['message' => 'Mercado Libre no aceptó la existencia. Revisa que la publicación siga activa.'], 422);
         }
 
         return response()->json(['message' => 'Stock sincronizado']);
@@ -310,14 +307,12 @@ class MercadoLibreController extends Controller
         }
 
         $data = $request->validate([
-            'price_usd' => 'nullable|numeric|min:0',
-            'price' => 'nullable|numeric|min:0',
-        ]);
+            'price' => 'required|numeric|min:1',
+        ], ['price.required' => 'Escribe el precio.']);
 
-        $success = $this->meliService->updatePrice($producto, $data['price_usd'] ?? null);
-
-        if (!$success) {
-            return response()->json(['message' => 'No se encontró publicación de ML para este producto'], 404);
+        abort_unless(ProductoMeli::where('producto_id', $producto->id)->exists(), 404, 'Este producto no está ligado a Mercado Libre.');
+        if (! $this->meliService->updatePrice($producto, (float) $data['price'])) {
+            return response()->json(['message' => 'Mercado Libre no aceptó el precio. Revisa que la publicación siga activa.'], 422);
         }
 
         return response()->json(['message' => 'Precio sincronizado']);
@@ -329,7 +324,9 @@ class MercadoLibreController extends Controller
             return response()->json(['message' => 'Mercado Libre no está conectado'], 400);
         }
 
-        $this->meliService->pauseItem($producto);
+        if (! $this->meliService->pauseItem($producto)) {
+            return response()->json(['message' => 'Mercado Libre no aceptó pausar la publicación.'], 422);
+        }
         return response()->json(['message' => 'Publicación pausada']);
     }
 
@@ -339,7 +336,10 @@ class MercadoLibreController extends Controller
             return response()->json(['message' => 'Mercado Libre no está conectado'], 400);
         }
 
-        $this->meliService->reactivateItem($producto);
+        abort_if((ProductoMeli::where('producto_id', $producto->id)->first()?->stockDisponible() ?? 0) < 1, 422, 'No hay existencias: súrtelo y la publicación se reactiva sola.');
+        if (! $this->meliService->reactivateItem($producto)) {
+            return response()->json(['message' => 'Mercado Libre no aceptó reactivar la publicación.'], 422);
+        }
         return response()->json(['message' => 'Publicación reactivada']);
     }
 
@@ -357,8 +357,7 @@ class MercadoLibreController extends Controller
             return response()->json(['message' => 'Mercado Libre no está conectado'], 400);
         }
 
-        $result = $this->meliService->syncAllStock();
-        return response()->json($result);
+        return response()->json(['synced' => $this->meliService->syncAllStock(), 'errors' => 0]);
     }
 
     // ==================== Categories ====================
@@ -404,20 +403,19 @@ class MercadoLibreController extends Controller
 
     // ==================== Webhook ====================
 
+    /**
+     * Público. Mercado Libre espera respuesta inmediata y repite el aviso si no la recibe: aquí solo se encola.
+     * Los datos no se creen del aviso, se piden a su API con la cuenta del negocio.
+     */
     public function webhook(Request $request)
     {
-        $notification = $request->all();
-
-        Log::info('ML Webhook received', $notification);
-
-        try {
-            $result = $this->meliService->handleItemNotification($notification);
-            return response()->json($result, 200);
-        } catch (\Exception $e) {
-            Log::error('ML Webhook error: ' . $e->getMessage());
-            // Still return 200 to prevent ML from retrying
-            return response()->json(['error' => $e->getMessage()], 200);
+        $vendedor = (int) $request->input('user_id');
+        if ($vendedor && preg_match('#^/(orders|items)/([A-Z]{0,4}\d+)$#', (string) $request->input('resource'), $m)
+            && MercadoLibreConfig::deVendedor($vendedor)) {
+            ProcesarAvisoMercadoLibre::dispatch($vendedor, $m[1], $m[2]);
         }
+
+        return response()->json(['ok' => true]);
     }
 
     // ==================== ML Product info ====================
@@ -477,74 +475,6 @@ class MercadoLibreController extends Controller
         return response()->json($query->paginate($request->integer('per_page', 50)));
     }
 
-    // ==================== Sandbox ====================
-
-    public function createTestUser()
-    {
-        $config = \App\Models\MercadoLibreConfig::first();
-
-        // Requires real account token (not sandbox token) to create test users
-        if (!$config || !$config->access_token) {
-            return response()->json(['message' => 'Debes conectar tu cuenta real de Mercado Libre primero'], 400);
-        }
-
-        try {
-            $testUser = $this->meliService->createTestUser();
-
-            $config->update(['test_user' => $testUser]);
-
-            return response()->json([
-                'message' => 'Usuario de prueba creado',
-                'test_user' => $testUser,
-            ]);
-        } catch (\Exception $e) {
-            $msg = $e->getMessage();
-
-            // If max users reached, try to return existing test user from API
-            if (str_contains($msg, 'maximum quantity')) {
-                if ($config && $config->test_user) {
-                    return response()->json([
-                        'message' => 'Ya tienes un usuario de prueba creado',
-                        'test_user' => $config->test_user,
-                    ]);
-                }
-
-                return response()->json([
-                    'message' => 'Ya alcanzaste el límite de 10 usuarios de prueba. Usa un usuario de prueba existente o elimina uno desde tu cuenta de Mercado Libre.',
-                ], 400);
-            }
-
-            return response()->json(['message' => $msg], 400);
-        }
-    }
-
-    public function toggleSandbox(Request $request)
-    {
-        $config = \App\Models\MercadoLibreConfig::first();
-        if (!$config) {
-            return response()->json(['message' => 'No hay configuración'], 404);
-        }
-
-        $config->update(['sandbox_mode' => !$config->sandbox_mode]);
-
-        return response()->json([
-            'message' => $config->sandbox_mode ? 'Modo sandbox activado' : 'Modo producción activado',
-            'sandbox_mode' => $config->sandbox_mode,
-        ]);
-    }
-
-    public function clearTestUser()
-    {
-        $config = \App\Models\MercadoLibreConfig::first();
-        if (!$config || !$config->test_user) {
-            return response()->json(['message' => 'No hay usuario de prueba guardado'], 404);
-        }
-
-        $config->update(['test_user' => null]);
-
-        return response()->json(['message' => 'Usuario de prueba eliminado del registro local']);
-    }
-
     public function misPublicaciones(Request $request)
     {
         if (!$this->meliService->isConnected()) {
@@ -571,10 +501,12 @@ class MercadoLibreController extends Controller
         $data = $request->validate([
             'meli_item_ids' => 'required|array|min:1',
             'meli_item_ids.*' => 'required|string',
+            'ligas' => 'nullable|array',
+            'ligas.*' => ['nullable', 'integer', Rule::exists('productos', 'id')->where('empresa_id', $request->user()->empresa_id)->whereNull('deleted_at')],
         ]);
 
         try {
-            $result = $this->meliService->importarProductos($data['meli_item_ids']);
+            $result = $this->meliService->importarProductos($data['meli_item_ids'], $data['ligas'] ?? []);
             return response()->json([
                 'message' => count($result['importados']) . ' producto(s) importados',
                 'importados' => $result['importados'],
@@ -610,7 +542,7 @@ class MercadoLibreController extends Controller
     {
         $data = $request->validate([
             'componentes' => 'required|array|min:1',
-            'componentes.*.producto_id' => 'required|integer|exists:productos,id',
+            'componentes.*.producto_id' => ['required', 'integer', 'distinct', Rule::exists('productos', 'id')->where('empresa_id', $request->user()->empresa_id)],
             'componentes.*.cantidad' => 'required|integer|min:1',
         ]);
 

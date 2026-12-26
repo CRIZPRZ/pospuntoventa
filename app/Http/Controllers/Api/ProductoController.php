@@ -159,6 +159,7 @@ class ProductoController extends Controller
         abort_if((bool) $producto->es_kit, 422, 'Es un kit: actualiza EventPOS para poder editarlo.');
         $data = $this->validated($request, $producto);
         $proveedores = self::extraerProveedores($data);
+        $antes = $producto->only(['imagenes', 'imagen', 'descripcion']);
         $motivo = $request->validate(['motivo_stock' => ['nullable', 'string', 'max:255']])['motivo_stock'] ?? null;
         if (array_key_exists('stock', $data) && (int) $data['stock'] !== (int) $producto->stock && blank($motivo)) {
             throw \Illuminate\Validation\ValidationException::withMessages([
@@ -185,9 +186,12 @@ class ProductoController extends Controller
         );
         $producto = $producto->fresh(self::RELACIONES);
 
-        if ($producto->mercadoLibre->isNotEmpty()) {
+        // La existencia se manda sola (InventarioService) y el precio de Mercado Libre es aparte.
+        $fotos = $antes['imagenes'] !== $producto->imagenes || $antes['imagen'] !== $producto->imagen;
+        $descripcion = $antes['descripcion'] !== $producto->descripcion;
+        if (($fotos || $descripcion) && $producto->mercadoLibre->isNotEmpty()) {
             try {
-                $this->meliService->syncProductData($producto);
+                $this->meliService->syncContenido($producto, $fotos, $descripcion);
             } catch (\Throwable $e) {
                 Log::warning('No se pudo sincronizar el producto con Mercado Libre al editarlo', [
                     'producto_id' => $producto->id,
@@ -222,17 +226,6 @@ class ProductoController extends Controller
             );
             return $locked->fresh(self::RELACIONES);
         });
-
-        if ($producto->mercadoLibre->isNotEmpty()) {
-            try {
-                $this->meliService->syncProductData($producto);
-            } catch (\Throwable $e) {
-                Log::warning('No se pudo sincronizar el stock con Mercado Libre al agregar existencias', [
-                    'producto_id' => $producto->id,
-                    'message' => $e->getMessage(),
-                ]);
-            }
-        }
 
         return response()->json($producto->setAttribute('mayoreo_minimo', $producto->mayoreoMinimo(InventarioService::mayoreoGeneral())));
     }

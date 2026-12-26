@@ -7,12 +7,10 @@ use App\Http\Controllers\Controller;
 use App\Models\Categoria;
 use App\Models\Producto;
 use App\Models\Proveedor;
-use App\Services\MercadoLibreService;
 use App\Services\TicketCompraService;
 use App\Services\TicketIa\LectorTicket;
 use App\Services\TicketIa\TicketIaException;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Log;
 
 /**
  * Inventario → Surtir desde foto del ticket del proveedor.
@@ -23,7 +21,7 @@ class TicketCompraController extends Controller
 {
     use ScopesBySucursal;
 
-    public function __construct(private TicketCompraService $tickets, private MercadoLibreService $meli)
+    public function __construct(private TicketCompraService $tickets)
     {
     }
 
@@ -141,15 +139,6 @@ class TicketCompraController extends Controller
             $request->user()->id,
             $data['categoria_id'] ?? null,
         );
-
-        Producto::with('mercadoLibre')->whereIn('id', $ids)->whereHas('mercadoLibre')->get()
-            ->each(function ($producto) {
-                try {
-                    $this->meli->syncProductData($producto);
-                } catch (\Throwable $e) {
-                    Log::warning('No se pudo sincronizar con Mercado Libre tras una entrada por ticket', ['producto_id' => $producto->id, 'message' => $e->getMessage()]);
-                }
-            });
 
         return response()->json([
             'entrada'    => $r['entrada'],

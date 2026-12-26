@@ -463,17 +463,14 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
             Route::post('config', [MercadoLibreController::class, 'saveConfig']);
             Route::get('auth-url', [MercadoLibreController::class, 'authUrl']);
             Route::post('disconnect', [MercadoLibreController::class, 'disconnect']);
-            Route::post('refresh', [MercadoLibreController::class, 'refresh']);
             Route::post('sync-all-stock', [MercadoLibreController::class, 'syncAllStock']);
+            Route::post('revisar', [MercadoLibreController::class, 'revisar'])->middleware('throttle:6,1');
             Route::get('categories', [MercadoLibreController::class, 'searchCategories']);
             Route::get('site-categories', [MercadoLibreController::class, 'getSiteCategories']);
             Route::get('categories/{categoryId}/children', [MercadoLibreController::class, 'getCategoryChildren']);
             Route::get('categories/{categoryId}/attributes', [MercadoLibreController::class, 'getCategoryAttributes']);
             Route::get('categories/{categoryId}', [MercadoLibreController::class, 'getCategoryInfo']);
             Route::get('products', [MercadoLibreController::class, 'productsMeli']);
-            Route::post('create-test-user', [MercadoLibreController::class, 'createTestUser']);
-            Route::post('toggle-sandbox', [MercadoLibreController::class, 'toggleSandbox']);
-            Route::post('clear-test-user', [MercadoLibreController::class, 'clearTestUser']);
         });
 
         Route::middleware('can:gestionar mercado libre')->group(function () {
@@ -490,6 +487,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
 
         Route::middleware('can:ver mercado libre')->group(function () {
             Route::get('productos/{producto}/info', [MercadoLibreController::class, 'productInfo']);
+            Route::get('ordenes', [MercadoLibreController::class, 'ordenes']);
             Route::get('mis-publicaciones', [MercadoLibreController::class, 'misPublicaciones']);
             Route::get('kits/{productoMeli}', [MercadoLibreController::class, 'getKitComponentes']);
         });
@@ -579,10 +577,10 @@ Route::get('cfdi/{uuid}/xml', [FacturacionController::class, 'downloadXmlPublico
 Route::get('cfdi/{uuid}/zip', [FacturacionController::class, 'downloadZipPublico']);
 
 // Mercado Libre OAuth callback (no auth required - ML redirects here)
-Route::get('mercado-libre/callback', [MercadoLibreController::class, 'callback'])->name('mercado-libre.callback');
+Route::get('mercado-libre/callback', [MercadoLibreController::class, 'callback'])->middleware('throttle:30,1')->name('mercado-libre.callback');
 
 // Mercado Libre webhook (no auth required - ML sends directly)
-Route::post('mercado-libre/webhook', [MercadoLibreController::class, 'webhook']);
+Route::post('mercado-libre/webhook', [MercadoLibreController::class, 'webhook'])->middleware('throttle:600,1');
 
 // Corte compartido por enlace — NO auth, el token es la llave
 Route::get('cortes-compartidos/{token}', [CortesController::class, 'verCompartido'])->middleware('throttle:60,1');

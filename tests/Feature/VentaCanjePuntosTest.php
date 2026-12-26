@@ -2,7 +2,6 @@
 
 namespace Tests\Feature;
 
-use App\Events\VentaCompletada;
 use App\Http\Controllers\Api\VentaController;
 use App\Models\Caja;
 use App\Models\Cliente;
@@ -13,7 +12,6 @@ use App\Models\User;
 use App\Models\Venta;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Event;
 use Tests\TestCase;
 
 /**
@@ -32,7 +30,6 @@ class VentaCanjePuntosTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        Event::fake([VentaCompletada::class]); // fake() global apagaría también los eventos de Eloquent
 
         $empresa = Empresa::query()->create([
             'nombre' => 'Tienda puntos',

@@ -2,7 +2,6 @@
 
 namespace Tests\Feature;
 
-use App\Events\VentaCompletada;
 use App\Http\Controllers\Api\AbonoController;
 use App\Http\Controllers\Api\CortesController;
 use App\Http\Controllers\Api\FacturacionController;
@@ -20,7 +19,6 @@ use App\Services\RepartoDineroService;
 use App\Support\Fechas;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Event;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Permission;
 use Tests\TestCase;
@@ -38,7 +36,6 @@ class DevolucionTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        Event::fake([VentaCompletada::class]);
         $empresa = Empresa::query()->create(['nombre' => 'Dev', 'slug' => 'dev', 'email' => 'dev@example.test', 'plan_estado' => 'trial', 'plan_vigente_hasta' => now()->addMonth()]);
         app()->instance('tenant_id', $empresa->id);
         $empresa->modulos()->create(['modulo_key' => 'puntos_lealtad', 'activo' => true]);

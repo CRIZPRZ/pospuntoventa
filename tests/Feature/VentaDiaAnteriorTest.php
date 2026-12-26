@@ -2,7 +2,6 @@
 
 namespace Tests\Feature;
 
-use App\Events\VentaCompletada;
 use App\Http\Controllers\Api\CortesController;
 use App\Http\Controllers\Api\VentaController;
 use App\Models\Caja;
@@ -16,7 +15,6 @@ use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Event;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
@@ -31,7 +29,6 @@ class VentaDiaAnteriorTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        Event::fake([VentaCompletada::class]);
         Carbon::setTestNow(Carbon::parse('2026-12-21 03:00:00', 'UTC')); // 9 pm del 20 en México
 
         $empresa = Empresa::query()->create(['nombre' => 'Local', 'slug' => 'local', 'email' => 'local@example.test']);

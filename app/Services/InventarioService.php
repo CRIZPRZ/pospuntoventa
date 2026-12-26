@@ -5,7 +5,9 @@ namespace App\Services;
 use App\Models\Configuracion;
 use Illuminate\Support\Facades\Cache;
 use App\Models\EntradaMercancia;
+use App\Jobs\SubirExistenciaMercadoLibre;
 use App\Models\InventarioMovimiento;
+use App\Models\MercadoLibreConfig;
 use App\Models\Producto;
 use App\Models\ProductoNegado;
 use Illuminate\Support\Facades\DB;
@@ -115,9 +117,20 @@ class InventarioService
         if (self::$movimientos) {
             self::$movimientos[array_key_last(self::$movimientos)][$producto->id] = $movimiento->id;
         }
+        self::avisarMercadoLibre($producto);
         // Una cancelación o devolución no cuenta: es la misma pieza, no mercancía nueva.
         if ($delta > 0 && $despues > 0 && in_array($movimiento->tipo, ['inicial', 'entrada', 'ajuste', 'importacion'], true)) {
             ProductoNegado::cerrarPorLlegada($producto);
+        }
+    }
+
+    /** Todo cambio de existencia, venga de donde venga, se manda a Mercado Libre en segundo plano. */
+    public static function avisarMercadoLibre(Producto $producto): void
+    {
+        $conectado = MercadoLibreConfig::withoutGlobalScopes()->where('empresa_id', $producto->empresa_id)
+            ->where('active', true)->where('auto_sync_stock', true)->exists();
+        if ($conectado && MercadoLibreService::publicacionesDe($producto->id)->exists()) {
+            SubirExistenciaMercadoLibre::dispatch($producto->empresa_id, $producto->id);
         }
     }
 

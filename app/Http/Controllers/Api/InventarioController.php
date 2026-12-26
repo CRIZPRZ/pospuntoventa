@@ -11,10 +11,8 @@ use App\Models\Producto;
 use App\Models\ProductoCambio;
 use App\Models\Proveedor;
 use App\Services\InventarioService;
-use App\Services\MercadoLibreService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 
 /**
@@ -24,7 +22,7 @@ class InventarioController extends Controller
 {
     use ScopesBySucursal;
 
-    public function __construct(private InventarioService $inventario, private MercadoLibreService $meli)
+    public function __construct(private InventarioService $inventario)
     {
     }
 
@@ -108,14 +106,6 @@ class InventarioController extends Controller
 
             return $p->fresh('mercadoLibre');
         });
-
-        if ($producto->mercadoLibre->isNotEmpty()) {
-            try {
-                $this->meli->syncProductData($producto);
-            } catch (\Throwable $e) {
-                Log::warning('No se pudo sincronizar con Mercado Libre el ajuste de inventario', ['producto_id' => $producto->id, 'message' => $e->getMessage()]);
-            }
-        }
 
         return response()->json(['data' => $producto->only(['id', 'nombre', 'stock'])]);
     }
@@ -246,8 +236,6 @@ class InventarioController extends Controller
             (bool) ($data['actualizar_costo'] ?? false),
             $request->user()->id,
         );
-
-        $this->meli->syncExistencias($ids->all()); // fuera de la transacción
 
         return response()->json($entrada, 201);
     }

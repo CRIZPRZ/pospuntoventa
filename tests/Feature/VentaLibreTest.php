@@ -2,7 +2,6 @@
 
 namespace Tests\Feature;
 
-use App\Events\VentaCompletada;
 use App\Http\Controllers\Api\CortesController;
 use App\Http\Controllers\Api\VentaController;
 use App\Models\Caja;
@@ -13,7 +12,6 @@ use App\Models\User;
 use App\Models\Venta;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Event;
 use Tests\TestCase;
 
 /** Venta libre: renglón sin producto del catálogo, no toca inventario. */
@@ -27,7 +25,6 @@ class VentaLibreTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        Event::fake([VentaCompletada::class]);
         $empresa = Empresa::query()->create(['nombre' => 'Libre', 'slug' => 'libre', 'email' => 'libre@example.test']);
         app()->instance('tenant_id', $empresa->id);
         $this->user = User::query()->create(['name' => 'Caja', 'email' => 'caja-libre@example.test', 'password' => 'secret123', 'empresa_id' => $empresa->id]);

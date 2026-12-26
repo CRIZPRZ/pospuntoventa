@@ -191,7 +191,7 @@ POST   /ventas/{id}/imprimir-termico
 - Publicación: no aceptar URLs públicas para fotos. Las imágenes deben estar en `storage/app/public/productos` y subirse directo a Mercado Libre con `POST /pictures/items/upload`; usar el `id` retornado en `pictures`.
 - La subida de imágenes a ML puede responder `201 Created`; considerar cualquier respuesta `2xx` con `id` como éxito.
 - Validar imágenes de producto en Laravel con mínimo 500x500 px; ML recomienda 1200x1200 px y máximo 10 MB.
-- Al editar un producto ya publicado, `ProductoController@update` intenta sincronizar datos editables con Mercado Libre mediante `MercadoLibreService::syncProductData`: precio, stock y fotos.
+- Al editar un producto ya publicado, `ProductoController@update` manda fotos y descripción si cambiaron (`syncContenido`). La existencia se manda sola y el precio es aparte.
 - `productInfo()` consulta el item vivo en ML, actualiza status local y devuelve `sub_status` para explicar pausas/revisión en frontend.
 
 ## Credenciales de prueba
@@ -680,7 +680,7 @@ php artisan migrate --force
 - "Vendido" (`ComprasService::vendido()`): fecha de la VENTA, sin canceladas, menos devoluciones; un kit cuenta como venta de sus piezas (`venta_items.componentes`) y Mercado Libre sale del kardex porque no crea ventas.
 - **Pedidos** (`pedidos_proveedor`, folio `C-000001`, estados `pendiente|recibido|cancelado`): `GET/POST /api/inventario/pedidos-proveedor`, `POST …/{id}/recibir`, `POST …/{id}/cancelar`. No mueven existencias hasta recibirlos: ahí se crea UNA entrada de mercancía (`registrarEntrada`) y el pedido se cierra aunque llegue incompleto (lo que faltó vuelve a sugerirse). No confundir con `pedidos`, que son de clientes. WhatsApp se abre con `wa.me`, no usa el módulo.
 - `GET /api/inventario/estancada?dias=30|60|90|180`: con existencia y sin ventas en ese tiempo. No cuenta lo dado de alta después ni lo que se había acabado y volvió a llegar en el periodo. "Crear promoción" abre Promociones con esos productos elegidos (`location.state.productos`).
-- `MercadoLibreService::syncExistencias($ids)`: usarlo después de cualquier entrada de mercancía, fuera de la transacción.
+- Las existencias de Mercado Libre se mandan solas (ver "Mercado Libre para varios negocios"); no hay que llamarlo al registrar entradas.
 - **Productos negados (2026-12-23)**: lo que un cliente pidió y no había. Tabla `productos_negados` (`producto_id` null = no está en Productos; `piezas` y `veces` se acumulan mientras esté pendiente; `cerrado_at`). `GET/POST /api/inventario/negados`, `POST …/{id}/quitar`. Lo anota cualquiera que venda (`realizar ventas`); quitar, quien surte. Un nombre igual al de un producto se liga solo.
   - Entran en `inventario/compras` aunque no tengan ventas: a pedir es al menos lo que pidieron. Los que no están en Productos no caben en un pedido a proveedor (lleva `producto_id`): salen en el Excel.
   - Se cierran solos cuando llega mercancía (`InventarioService::registrarCambio`: alta, entrada, ajuste o importación con existencia; no por cancelación ni devolución), también si se da de alta un producto con el mismo nombre.
@@ -709,16 +709,29 @@ php artisan migrate --force
 - **Bug resuelto: el corte del día sumaba dos veces las ventas de un turno entregado (2026-12-23)**: usaba como fondo inicial el del último turno, que ya trae el efectivo del anterior. Ahora `CortesController::hoy` sigue `recibida_de_caja_id` hasta el primer turno del día (dentro del filtro de cajero). Test en `CajaEntregaTurnoTest`.
 - **Reparto: fechas ya repartidas (2026-12-23)**: al elegir un periodo que ya tiene reparto, `Reparto.jsx` muestra lo guardado ("Ya repartiste…") y ofrece los días pendientes; no enseña montos ni botón de confirmar, porque parecía que se podía repartir otra vez. `GET /reparto/apartados` agrega `ciclo_anterior` (misma forma que `ciclo`, null si nunca ha recibido dinero) para que al empezar una semana en $0 se vea lo repartido la pasada. Test en `RepartoDineroTest`.
 
-## Filtro por empleado en Ventas y Reportes (2026-12-24)
-- `user_id` (quien registró la venta) en `GET /ventas` y en `reportes/general`, `ventas-por-dia`, `productos-top`, `categorias`, `marcas` y `estrellas`; se combina con los demás filtros. Lista para el selector: `GET /reportes/empleados` (`ver ventas` o `ver reportes`), solo quienes tienen ventas; no usar `/usuarios`, que exige `ver usuarios`.
-- Con empleado no hay meta (`null`) y la pantalla oculta inventario, crédito pendiente y abonos: no son de una persona (`abonos` no guarda quién lo recibió). Una devolución se resta a quien la registró.
-- Las pruebas corren en SQLite, que NO falla con una columna inexistente entre comillas (la toma como texto): revisar que la columna exista en MySQL antes de filtrar por ella.
-- Test en `ReportesCategoriaTest`.
+## Mercado Libre para varios negocios (2026-12-24)
+- **Aplicación única de EventPOS** (`MELI_CLIENT_ID`, `MELI_CLIENT_SECRET` en `.env`; opcional `MELI_CALLBACK_URL`, default `{APP_URL}/api/mercado-libre/callback`). El negocio solo pulsa Conectar. Sin esas llaves, cada negocio captura las de su propia aplicación (respaldo). Avisos: `{APP_URL}/api/mercado-libre/webhook`, temas `orders_v2` e `items`.
+- El regreso de Mercado Libre y los avisos NO traen sesión. El negocio sale de `state` (un solo uso, 20 min, en cache) y de `user_id` → `mercado_libre_config.seller_id`. **Nunca usar `MercadoLibreConfig::first()` sin negocio puesto**; en colas y comandos usar `MercadoLibreService::enNegocio($config, fn ($ml) => …)`. Una cuenta de Mercado Libre solo puede estar en un negocio.
+- Llaves cifradas (`encrypted`). El `refresh_token` es de un solo uso: se renueva con candado y solo se desconecta con `invalid_grant`, no por una falla pasajera.
+- **La existencia que manda es la de EventPOS.** `InventarioService::registrarCambio()` encola `SubirExistenciaMercadoLibre` en TODO cambio de existencia (venta, cancelación, devolución, surtido, ajuste, importación) y al eliminar el producto (queda en 0). No llamar a Mercado Libre desde los controladores para esto. Un aviso de `items` solo actualiza estado y precio.
+- **El precio de Mercado Libre es aparte**: editar el de la tienda no lo toca. Se cambia con `POST /mercado-libre/productos/{id}/sync-price {price}`. `producto_meli.price_usd` es en realidad ese precio en MXN.
+- **Ventas**: tabla `meli_ordenes` (única por `meli_order_id`). `procesarOrden()` descuenta una sola vez al quedar `paid` y al cancelarse regresa las mismas piezas (`items.*.piezas`), salvo que ya estuviera entregada (solo avisa). No descuenta publicaciones sin ligar ni ligadas después de la venta. No crean `ventas`: no salen en Ventas, Cortes, Reportes ni metas; se ven en la pantalla Mercado Libre con comisión y ganancia de 30 días (`GET /mercado-libre/ordenes`).
+- `ml:revisar` (cada 10 min) busca ventas con cambios por si se perdió un aviso; con `--existencias` (diario, 3:30 am) vuelve a mandar todas las existencias. Requiere cron y worker de cola.
+- **Importar**: liga solo con mismo código o mismo nombre. Si nada más se parece, el usuario elige (`ligas: {MLM…: producto_id | null}`, null = crear). No se ligan publicaciones con variantes ni en Full.
+- Se quitaron el modo de prueba, `ml:refresh-token`, el evento `VentaCompletada` y su listener, y la conversión a USD. Para probar se conecta un usuario de prueba de Mercado Libre.
+- Sin confirmar con una venta real: que `sale_fee` venga por pieza.
+- Test: `tests/Feature/MercadoLibreTest.php`.
 
 ## Kardex por producto en pesos (2026-12-24)
 - `GET /api/inventario/productos/{id}/kardex` acepta `tipo`, `fecha_inicio`, `fecha_fin`, `orden=asc|desc` (default desc) y `per_page` (máx. 200). `resumen` respeta esos filtros y agrega `entradas_costo` y `salidas_costo`; `producto` agrega `categoria`, `marca`, `minimo` (propio o el general del negocio), `es_kit` y `eliminado`. `resumen.stock` siempre es la existencia actual.
 - Un movimiento sin `costo_unitario` se valúa con el precio de compra actual.
 - Test en `KardexInventarioTest`.
+
+## Filtro por empleado en Ventas y Reportes (2026-12-24)
+- `user_id` (quien registró la venta) en `GET /ventas` y en `reportes/general`, `ventas-por-dia`, `productos-top`, `categorias`, `marcas` y `estrellas`; se combina con los demás filtros. Lista para el selector: `GET /reportes/empleados` (`ver ventas` o `ver reportes`), solo quienes tienen ventas; no usar `/usuarios`, que exige `ver usuarios`.
+- Con empleado no hay meta (`null`) y la pantalla oculta inventario, crédito pendiente y abonos: no son de una persona (`abonos` no guarda quién lo recibió). Una devolución se resta a quien la registró.
+- Las pruebas corren en SQLite, que NO falla con una columna inexistente entre comillas (la toma como texto): revisar que la columna exista en MySQL antes de filtrar por ella.
+- Test en `ReportesCategoriaTest`.
 
 ## Reportes: ganancia por categoría, por día y ventas por cliente (2026-12-24)
 - `GET /api/reportes/categorias` y `/marcas` agregan `ganancia` y `margen`, respetan `categoria_id`/`marca_id` e incluyen lo que no tiene categoría o marca (y las ventas libres) con id `null`, para que la suma cuadre. Suman partidas: puede haber diferencia con los ingresos por impuestos o descuentos a toda la venta. `ventas-por-dia` agrega `ganancia`.

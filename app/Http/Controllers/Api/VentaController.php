@@ -15,7 +15,6 @@ use App\Services\KitService;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use App\Events\VentaCompletada;
 use App\Models\WhatsAppConfig;
 use App\Services\WhatsAppService;
 use App\Services\VentaTicketWhatsAppMessage;
@@ -313,11 +312,6 @@ class VentaController extends Controller
             return $venta->load(['user', 'cliente', 'items.producto', 'pagos']);
         });
 
-        // Solo sincroniza existencias con Mercado Libre: sin descuento no hay nada que mandar.
-        if ($descontarStock) {
-            VentaCompletada::dispatch($venta);
-        }
-
         return response()->json($venta, 201);
     }
 
@@ -344,9 +338,6 @@ class VentaController extends Controller
     {
         $data = $this->validarDevolucion($request);
         $devolucion = $devoluciones->registrar($venta, $data + ['metodo' => 'efectivo'], $request->user(), $this->sucursalId());
-
-        // Existencias de Mercado Libre.
-        VentaCompletada::dispatch($devolucion);
 
         return response()->json($devolucion, 201);
     }

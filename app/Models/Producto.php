@@ -100,6 +100,9 @@ class Producto extends Model
             $model, [['campo' => 'Producto', 'antes' => null, 'despues' => 'Eliminado']]
         ));
 
+        // Al eliminarlo, su publicación en Mercado Libre queda en 0.
+        static::deleted(fn (self $model) => \App\Services\InventarioService::avisarMercadoLibre($model));
+
         // El proveedor principal siempre está en producto_proveedor, venga de donde venga el cambio
         // (formulario, importación, ticket…). El anterior se conserva como adicional.
         static::created(fn (self $model) => $model->reflejarProveedorPrincipal());

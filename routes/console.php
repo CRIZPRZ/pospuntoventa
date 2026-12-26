@@ -8,7 +8,8 @@ Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
-Schedule::command('ml:refresh-token')->hourly();
+Schedule::command('ml:revisar')->everyTenMinutes()->withoutOverlapping(30)->runInBackground();
+Schedule::command('ml:revisar --existencias')->dailyAt('09:30')->withoutOverlapping(60)->runInBackground(); // 3:30 am en México
 
 // Facturas de EventPOS que Fiscor sigue timbrando: guardar UUID/XML y mandar correo.
 Schedule::command('fiscor:sync')->everyMinute()->withoutOverlapping(5);

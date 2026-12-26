@@ -2,14 +2,20 @@
 
 namespace App\Services;
 
+use App\Jobs\SubirExistenciaMercadoLibre;
+use App\Models\MeliOrden;
 use App\Models\MercadoLibreConfig;
 use App\Models\Producto;
 use App\Models\ProductoMeli;
 use App\Models\ProductoMeliKit;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class MercadoLibreService
 {
@@ -17,149 +23,163 @@ class MercadoLibreService
     const AUTH_URL = 'https://auth.mercadolibre.com';
     const TOKEN_TTL_SECONDS = 21600; // 6 hours
 
-    public function __construct(
-        protected ?MercadoLibreConfig $config = null
-    ) {
-        if ($this->config === null) {
-            try {
-                $this->config = MercadoLibreConfig::first();
-            } catch (\Exception) {
-                // Table may not exist during migrations
-                $this->config = null;
-            }
+    /** Sin negocio no hay cuenta: nunca tomar "la primera", sería la de otro. */
+    public function __construct(protected ?MercadoLibreConfig $config = null)
+    {
+        if ($this->config === null && app()->bound('tenant_id') && app('tenant_id')) {
+            $this->config = MercadoLibreConfig::first();
+        }
+    }
+
+    /** Ejecuta algo a nombre de un negocio fuera de una petición (avisos, colas, tareas programadas). */
+    public static function enNegocio(MercadoLibreConfig $config, callable $fn): mixed
+    {
+        $previo = app()->bound('tenant_id') ? app('tenant_id') : null;
+        app()->instance('tenant_id', $config->empresa_id);
+        try {
+            return $fn(new self($config));
+        } finally {
+            $previo === null ? app()->forgetInstance('tenant_id') : app()->instance('tenant_id', $previo);
         }
     }
 
     public function isConnected(): bool
     {
-        if (!$this->config || !$this->config->active) return false;
-
-        if ($this->config->sandbox_mode) {
-            return (bool) $this->config->test_access_token;
-        }
-
-        return (bool) $this->config->access_token;
-    }
-
-    public function isTestUserConnected(): bool
-    {
-        return $this->config && (bool) $this->config->test_access_token;
+        return $this->config && $this->config->active && $this->config->access_token;
     }
 
     // ==================== OAuth ====================
 
-    public function getAuthUrl(string $redirectUri): string
+    /** La aplicación de EventPOS está configurada en .env: el negocio se conecta con un botón. */
+    public static function appCentral(): bool
     {
-        return sprintf(
-            '%s/authorization?response_type=code&client_id=%s&redirect_uri=%s',
-            self::AUTH_URL,
-            $this->config->client_id,
-            urlencode($redirectUri)
-        );
+        return filled(config('services.mercadolibre.client_id')) && filled(config('services.mercadolibre.client_secret'));
     }
 
-    public function exchangeCode(string $code, string $redirectUri): array
+    public static function urlRegreso(): string
     {
-        $response = Http::asForm()->post(self::BASE_URL . '/oauth/token', [
-            'grant_type' => 'authorization_code',
-            'client_id' => $this->config->client_id,
-            'client_secret' => $this->config->client_secret,
-            'code' => $code,
-            'redirect_uri' => $redirectUri,
-        ]);
+        return config('services.mercadolibre.callback_url') ?: rtrim((string) config('app.url'), '/') . '/api/mercado-libre/callback';
+    }
 
-        if ($response->failed()) {
-            throw new \Exception('Error al obtener token: ' . $response->body());
-        }
-
-        $data = $response->json();
-        $isSandbox = $this->config->sandbox_mode ?? false;
-        $this->saveTokens($data, $isSandbox);
-
-        // Get seller info using the new token
-        $seller = $this->getSellerInfo($data['access_token']);
-
-        if ($isSandbox) {
-            $this->config->update([
-                'test_user' => array_merge((array) ($this->config->test_user ?? []), [
-                    'id' => $seller['id'],
-                    'nickname' => $seller['nickname'] ?? '',
-                    'site_id' => $seller['site_id'] ?? $this->config->site_id,
-                ]),
-                'active' => true,
-            ]);
+    /**
+     * Enlace para autorizar. `state` es de un solo uso y dice qué negocio lo pidió: el regreso de
+     * Mercado Libre no trae sesión.
+     */
+    public function getAuthUrl(int $empresaId): string
+    {
+        if (self::appCentral()) {
+            [$cliente, $regreso] = [config('services.mercadolibre.client_id'), self::urlRegreso()];
+        } elseif ($this->config?->client_id && $this->config->client_secret) {
+            [$cliente, $regreso] = [$this->config->client_id, $this->config->callback_url ?: self::urlRegreso()];
         } else {
-            $this->config->update([
-                'seller_id' => $seller['id'],
-                'seller_name' => $seller['nickname'] ?? ($seller['first_name'] . ' ' . $seller['last_name']),
-                'active' => true,
-            ]);
+            throw new \RuntimeException('Falta configurar la aplicación de Mercado Libre. Contacta a soporte.');
         }
+        $state = Str::random(48);
+        Cache::put("ml_oauth_{$state}", ['empresa_id' => $empresaId, 'central' => self::appCentral(), 'regreso' => $regreso], now()->addMinutes(20));
 
-        return [
-            'access_token' => $data['access_token'],
-            'refresh_token' => $data['refresh_token'],
-            'expires_in' => $data['expires_in'],
-            'seller_id' => $seller['id'],
-            'seller_name' => $seller['nickname'],
-            'site_id' => $seller['site_id'],
-            'sandbox' => $isSandbox,
-        ];
+        return 'https://auth.mercadolibre.com.mx/authorization?' . http_build_query([
+            'response_type' => 'code', 'client_id' => $cliente, 'redirect_uri' => $regreso, 'state' => $state,
+        ]);
     }
 
-    public function refreshToken(): ?array
+    /** Termina la conexión. Los mensajes de las excepciones se le muestran al usuario. */
+    public static function conectar(string $code, string $state): MercadoLibreConfig
     {
-        if (!$this->config) return null;
+        $datos = $state !== '' ? Cache::pull("ml_oauth_{$state}") : null;
+        if (! $datos) {
+            throw new \RuntimeException('El enlace para conectar venció. Intenta de nuevo.');
+        }
+        $config = MercadoLibreConfig::withoutGlobalScopes()->where('empresa_id', $datos['empresa_id'])->first()
+            ?? new MercadoLibreConfig(['empresa_id' => $datos['empresa_id'], 'auto_sync_stock' => true, 'site_id' => 'MLM']);
+        $cliente = $datos['central']
+            ? ['client_id' => config('services.mercadolibre.client_id'), 'client_secret' => config('services.mercadolibre.client_secret')]
+            : ['client_id' => $config->client_id, 'client_secret' => $config->client_secret];
 
-        $isSandbox = $this->config->sandbox_mode ?? false;
-        $refreshToken = $isSandbox ? $this->config->test_refresh_token : $this->config->refresh_token;
-
-        if (!$refreshToken) return null;
-
-        $response = Http::asForm()->post(self::BASE_URL . '/oauth/token', [
-            'grant_type' => 'refresh_token',
-            'client_id' => $this->config->client_id,
-            'client_secret' => $this->config->client_secret,
-            'refresh_token' => $refreshToken,
+        $r = Http::asForm()->acceptJson()->timeout(15)->post(self::BASE_URL . '/oauth/token', $cliente + [
+            'grant_type' => 'authorization_code', 'code' => $code, 'redirect_uri' => $datos['regreso'],
         ]);
+        if ($r->failed() || ! $r->json('refresh_token')) {
+            Log::error('ml.conectar_error', ['empresa' => $datos['empresa_id'], 'status' => $r->status(), 'error' => $r->json('error')]);
+            throw new \RuntimeException($r->successful()
+                ? 'La aplicación de Mercado Libre no tiene permiso para mantener la conexión. Contacta a soporte.'
+                : 'Mercado Libre no aceptó la conexión. Intenta de nuevo.');
+        }
+        $yo = Http::withToken($r->json('access_token'))->acceptJson()->timeout(15)->get(self::BASE_URL . '/users/me');
+        $vendedor = (int) $yo->json('id');
+        if ($yo->failed() || ! $vendedor) {
+            throw new \RuntimeException('No se pudo leer tu cuenta de Mercado Libre. Intenta de nuevo.');
+        }
 
-        if ($response->failed()) {
-            Log::error('ML token refresh failed: ' . $response->body());
-            if (!$isSandbox) {
-                $this->config->update(['active' => false]);
+        $otra = MercadoLibreConfig::deVendedor($vendedor);
+        if ($otra && $otra->empresa_id !== $config->empresa_id) {
+            throw new \RuntimeException('Esa cuenta de Mercado Libre ya está conectada a otro negocio.');
+        }
+        // Las publicaciones ligadas son de la cuenta anterior: con otra cuenta no se podrían actualizar.
+        if ($config->seller_id && (int) $config->seller_id !== $vendedor
+            && ProductoMeli::withoutGlobalScopes()->where('empresa_id', $config->empresa_id)->exists()) {
+            throw new \RuntimeException("Tus productos están ligados a la cuenta {$config->seller_name}. Conecta esa misma cuenta o desvincula primero los productos.");
+        }
+
+        $mismaCuenta = (int) $config->seller_id === $vendedor;
+        $config->fill([
+            'client_id' => $datos['central'] ? null : $config->client_id,
+            'client_secret' => $datos['central'] ? null : $config->client_secret,
+            'access_token' => $r->json('access_token'), 'refresh_token' => $r->json('refresh_token'),
+            'token_expires_at' => now()->addSeconds((int) $r->json('expires_in', self::TOKEN_TTL_SECONDS)),
+            'seller_id' => $vendedor, 'seller_name' => $yo->json('nickname'), 'site_id' => $yo->json('site_id', 'MLM'),
+            'active' => true, 'error' => null,
+            // Al reconectar la misma cuenta se revisan también las ventas del tiempo desconectado.
+            'conectado_at' => $mismaCuenta && $config->conectado_at ? $config->conectado_at : now(),
+            'ordenes_revisadas_at' => $mismaCuenta && $config->ordenes_revisadas_at ? $config->ordenes_revisadas_at : now(),
+        ])->save();
+
+        return $config;
+    }
+
+    /**
+     * Renueva el acceso. El refresh_token es de un solo uso: con candado y releyendo, para que dos
+     * procesos no gasten el mismo.
+     */
+    public function refreshToken(bool $forzar = false): bool
+    {
+        if (! $this->config?->refresh_token) {
+            return false;
+        }
+
+        return Cache::lock("ml_token_{$this->config->id}", 30)->block(20, function () use ($forzar) {
+            $antes = $this->config->access_token;
+            $this->config->refresh();
+            if (! $this->config->isTokenExpiringSoon() && (! $forzar || $this->config->access_token !== $antes)) {
+                return true;
             }
-            return null;
-        }
+            $propia = $this->config->client_id && $this->config->client_secret;
+            $r = Http::asForm()->acceptJson()->timeout(15)->post(self::BASE_URL . '/oauth/token', [
+                'grant_type' => 'refresh_token',
+                'client_id' => $propia ? $this->config->client_id : config('services.mercadolibre.client_id'),
+                'client_secret' => $propia ? $this->config->client_secret : config('services.mercadolibre.client_secret'),
+                'refresh_token' => $this->config->refresh_token,
+            ]);
+            if ($r->successful()) {
+                $this->config->update([
+                    'access_token' => $r->json('access_token'), 'refresh_token' => $r->json('refresh_token'),
+                    'token_expires_at' => now()->addSeconds((int) $r->json('expires_in', self::TOKEN_TTL_SECONDS)), 'error' => null,
+                ]);
 
-        $data = $response->json();
-        $this->saveTokens($data, $isSandbox);
+                return true;
+            }
+            Log::error('ml.token_error', ['empresa' => $this->config->empresa_id, 'status' => $r->status(), 'error' => $r->json('error')]);
+            // Solo se desconecta si Mercado Libre dice que el permiso ya no vale, no por una falla pasajera.
+            if ($r->json('error') === 'invalid_grant') {
+                $this->config->update(['active' => false, 'error' => 'Mercado Libre pidió volver a conectar la cuenta.']);
+            }
 
-        return $data;
+            return false;
+        });
     }
 
-    protected function saveTokens(array $data, bool $sandbox = false): void
+    protected function api(): PendingRequest
     {
-        if ($sandbox) {
-            $this->config->update([
-                'test_access_token' => $data['access_token'],
-                'test_refresh_token' => $data['refresh_token'],
-                'test_token_expires_at' => now()->addSeconds($data['expires_in'] ?? self::TOKEN_TTL_SECONDS),
-            ]);
-        } else {
-            $this->config->update([
-                'access_token' => $data['access_token'],
-                'refresh_token' => $data['refresh_token'],
-                'token_expires_at' => now()->addSeconds($data['expires_in'] ?? self::TOKEN_TTL_SECONDS),
-            ]);
-        }
-    }
-
-    public function getSellerInfo(?string $token = null): array
-    {
-        $response = Http::withToken($token ?? $this->getAccessToken())
-            ->get(self::BASE_URL . '/users/me');
-
-        return $response->json();
+        return Http::withToken($this->getAccessToken())->acceptJson()->asJson()->timeout(20);
     }
 
     // ==================== Items ====================
@@ -169,7 +189,7 @@ class MercadoLibreService
         $this->ensureToken();
 
         $siteId = $this->config->site_id;
-        $priceUsd = $data['price_usd'] ?? $this->mxnToUsd($producto->precio);
+        $priceUsd = $data['price_usd'] ?? (float) $producto->precio;
         $listingType = $data['listing_type_id'] ?? 'gold_special';
         $availableQuantity = $data['available_quantity'] ?? $producto->stock;
 
@@ -252,6 +272,10 @@ class MercadoLibreService
             ->asJson()
             ->post(self::BASE_URL . '/items', $payload);
 
+        // Cuentas con el modelo nuevo de Mercado Libre: piden family_name y ellos arman el título.
+        if ($response->failed() && str_contains($response->body(), 'family_name')) {
+            $response = $this->api()->post(self::BASE_URL . '/items', ['family_name' => $payload['title']] + \Illuminate\Support\Arr::except($payload, ['title']));
+        }
         if ($response->failed()) {
             throw new \Exception('Error al publicar: ' . json_encode($response->json()));
         }
@@ -263,7 +287,7 @@ class MercadoLibreService
             $itemId = $result['id'];
             $descResponse = Http::withToken($this->getAccessToken())
                 ->asJson()
-                ->post(self::BASE_URL . "/items/{$itemId}/descriptions", [
+                ->post(self::BASE_URL . "/items/{$itemId}/description", [
                     'plain_text' => $description,
                 ]);
 
@@ -285,187 +309,92 @@ class MercadoLibreService
         return $result;
     }
 
+    /** Todas las publicaciones que dependen de la existencia de un producto: las suyas y los kits que lo llevan. */
+    public static function publicacionesDe(int $productoId): \Illuminate\Database\Eloquent\Builder
+    {
+        return ProductoMeli::query()->where(fn ($q) => $q
+            ->where(fn ($q) => $q->where('producto_id', $productoId)->whereDoesntHave('kits'))
+            ->orWhereHas('kits', fn ($q) => $q->where('producto_id', $productoId)));
+    }
+
+    /** Manda a Mercado Libre la existencia actual. false = alguna publicación no se pudo actualizar. */
     public function updateStock(Producto $producto): bool
     {
-        $meliItem = ProductoMeli::where('producto_id', $producto->id)->first();
-        if (!$meliItem) return false;
+        $bien = true;
+        foreach (self::publicacionesDe($producto->id)->get() as $pm) {
+            $bien = $this->subirExistencia($pm) && $bien;
+        }
 
-        $this->ensureToken();
+        return $bien;
+    }
 
-        $response = Http::withToken($this->getAccessToken())
-            ->asJson()
-            ->put(self::BASE_URL . "/items/{$meliItem->meli_item_id}", [
-                'available_quantity' => max(0, $producto->stock),
-            ]);
+    public function subirExistencia(ProductoMeli $pm): bool
+    {
+        // Mercado Libre pausa sola la publicación en 0 y la reactiva al volver a tener.
+        return $this->actualizarItem($pm, ['available_quantity' => $pm->stockDisponible()]);
+    }
 
-        if ($response->failed()) {
-            Log::error("ML update stock failed for {$meliItem->meli_item_id}: " . $response->body());
+    /** El precio de Mercado Libre es independiente del de la tienda: solo cambia cuando el negocio lo pide. */
+    public function updatePrice(Producto $producto, float $precio): bool
+    {
+        // Un producto puede tener dos publicaciones con precio distinto: solo cambia la que se ve en pantalla.
+        $pm = ProductoMeli::where('producto_id', $producto->id)->first();
+        if (! $pm || ! $this->actualizarItem($pm, ['price' => round($precio, 2)])) {
             return false;
         }
 
-        $meliItem->update([
-            'status' => $producto->stock > 0 ? 'active' : 'paused',
-            'last_sync_at' => now(),
-        ]);
+        return $pm->update(['price_usd' => round($precio, 2)]);
+    }
 
-        // Si este producto es componente de algún kit ML, actualizar también esos kits
-        $kitsConEsteProducto = ProductoMeliKit::where('producto_id', $producto->id)
-            ->with('productoMeli')
-            ->get();
+    private function actualizarItem(ProductoMeli $pm, array $datos): bool
+    {
+        $this->ensureToken();
+        $r = $this->api()->put(self::BASE_URL . "/items/{$pm->meli_item_id}", $datos);
+        if ($r->failed()) {
+            Log::warning('ml.item_error', ['item' => $pm->meli_item_id, 'datos' => array_keys($datos), 'status' => $r->status(), 'error' => $r->json('message')]);
 
-        foreach ($kitsConEsteProducto as $kitComponente) {
-            $pm = $kitComponente->productoMeli;
-            if (!$pm) continue;
-            $this->updateKitStock($pm);
+            // 5xx o límite de peticiones: vale la pena reintentar. Lo demás (publicación cerrada, en revisión) no cambiaría.
+            if ($r->serverError() || $r->status() === 429) {
+                $r->throw();
+            }
+
+            return false;
         }
+        $pm->update(['status' => $r->json('status') ?? $pm->status, 'last_sync_at' => now()]);
 
         return true;
     }
 
-    public function updatePrice(Producto $producto, ?float $priceUsd = null): bool
+    /** Fotos y descripción. Ni precio ni existencia: el precio es aparte y la existencia se manda sola. */
+    public function syncContenido(Producto $producto, bool $fotos, bool $descripcion): void
     {
-        $meliItem = ProductoMeli::where('producto_id', $producto->id)->first();
-        if (!$meliItem) return false;
-
-        $this->ensureToken();
-
-        $price = $priceUsd ?? $this->mxnToUsd($producto->precio);
-
-        $response = Http::withToken($this->getAccessToken())
-            ->asJson()
-            ->put(self::BASE_URL . "/items/{$meliItem->meli_item_id}", [
-                'price' => round($price, 2),
-            ]);
-
-        if ($response->failed()) {
-            Log::error("ML update price failed for {$meliItem->meli_item_id}: " . $response->body());
-            return false;
-        }
-
-        $meliItem->update(['price_usd' => $price, 'last_sync_at' => now()]);
-        return true;
-    }
-
-    /** Refleja en Mercado Libre la existencia de los productos ligados. Un fallo solo se registra: la mercancía ya entró. */
-    public function syncExistencias(array $productoIds): void
-    {
-        Producto::with('mercadoLibre')->whereIn('id', $productoIds)->whereHas('mercadoLibre')->get()
-            ->each(function (Producto $producto) {
-                try {
-                    $this->syncProductData($producto);
-                } catch (\Throwable $e) {
-                    Log::warning('No se pudo sincronizar con Mercado Libre tras una entrada', ['producto_id' => $producto->id, 'message' => $e->getMessage()]);
+        $publicaciones = ProductoMeli::where('producto_id', $producto->id)->get();
+        $pictures = $fotos && $publicaciones->isNotEmpty() ? $this->buildPicturesFromProduct($producto) : [];
+        foreach ($publicaciones as $pm) {
+            if ($pictures) {
+                $this->actualizarItem($pm, ['pictures' => $pictures]);
+            }
+            if ($descripcion && $producto->descripcion) {
+                $r = $this->api()->put(self::BASE_URL . "/items/{$pm->meli_item_id}/description?api_version=2", ['plain_text' => $producto->descripcion]);
+                if ($r->failed()) {
+                    Log::warning('ml.descripcion_error', ['item' => $pm->meli_item_id, 'status' => $r->status()]);
                 }
-            });
-    }
-
-    public function syncProductData(Producto $producto): bool
-    {
-        $meliItem = ProductoMeli::where('producto_id', $producto->id)->first();
-        if (!$meliItem) return false;
-
-        $this->ensureToken();
-
-        $payload = [
-            'price' => round((float) $producto->precio, 2),
-            'available_quantity' => max(0, (int) $producto->stock),
-        ];
-
-        $pictures = $this->buildPicturesFromProduct($producto);
-        if (!empty($pictures)) {
-            $payload['pictures'] = $pictures;
-        }
-
-        $response = Http::withToken($this->getAccessToken())
-            ->asJson()
-            ->put(self::BASE_URL . "/items/{$meliItem->meli_item_id}", $payload);
-
-        if ($response->failed()) {
-            Log::warning("ML product sync failed for {$meliItem->meli_item_id}: " . $response->body());
-            return false;
-        }
-
-        // Sincronizar descripción
-        if ($producto->descripcion) {
-            $descResponse = Http::withToken($this->getAccessToken())
-                ->asJson()
-                ->put(self::BASE_URL . "/items/{$meliItem->meli_item_id}/descriptions", [
-                    'plain_text' => $producto->descripcion,
-                ]);
-
-            if ($descResponse->failed()) {
-                Log::warning("No se pudo actualizar la descripción para {$meliItem->meli_item_id}: " . $descResponse->body());
             }
         }
-
-        $result = $response->json();
-        $meliItem->update([
-            'status' => $result['status'] ?? $meliItem->status,
-            'price_usd' => $producto->precio,
-            'last_sync_at' => now(),
-        ]);
-
-        return true;
     }
 
     public function pauseItem(Producto $producto): bool
     {
-        $meliItem = ProductoMeli::where('producto_id', $producto->id)->first();
-        if (!$meliItem) return false;
+        $pm = ProductoMeli::where('producto_id', $producto->id)->first();
 
-        $this->ensureToken();
-
-        $response = Http::withToken($this->getAccessToken())
-            ->asJson()
-            ->put(self::BASE_URL . "/items/{$meliItem->meli_item_id}", [
-                'status' => 'paused',
-            ]);
-
-        if ($response->failed()) return false;
-
-        $meliItem->update(['status' => 'paused', 'last_sync_at' => now()]);
-        return true;
+        return $pm && $this->actualizarItem($pm, ['status' => 'paused']);
     }
 
     public function reactivateItem(Producto $producto): bool
     {
-        $meliItem = ProductoMeli::where('producto_id', $producto->id)->first();
-        if (!$meliItem) return false;
+        $pm = ProductoMeli::where('producto_id', $producto->id)->first();
 
-        $this->ensureToken();
-
-        $response = Http::withToken($this->getAccessToken())
-            ->asJson()
-            ->put(self::BASE_URL . "/items/{$meliItem->meli_item_id}", [
-                'status' => 'active',
-                'available_quantity' => max(1, $producto->stock),
-            ]);
-
-        if ($response->failed()) return false;
-
-        $meliItem->update(['status' => 'active', 'last_sync_at' => now()]);
-        return true;
-    }
-
-    public function deleteItem(Producto $producto): bool
-    {
-        $meliItem = ProductoMeli::where('producto_id', $producto->id)->first();
-        if (!$meliItem) return false;
-
-        $this->ensureToken();
-
-        // ML doesn't allow delete, only cancel
-        $response = Http::withToken($this->getAccessToken())
-            ->asJson()
-            ->put(self::BASE_URL . "/items/{$meliItem->meli_item_id}", [
-                'status' => 'cancelled',
-            ]);
-
-        if ($response->ok()) {
-            $meliItem->delete();
-        }
-
-        return $response->ok();
+        return $pm && $this->actualizarItem($pm, ['status' => 'active', 'available_quantity' => $pm->stockDisponible()]);
     }
 
     public function getItem(string $meliItemId): ?array
@@ -478,121 +407,144 @@ class MercadoLibreService
         return $response->ok() ? $response->json() : null;
     }
 
-    public function syncAllStock(): array
+    /** Vuelve a mandar la existencia de todo lo publicado, en segundo plano. Devuelve cuántos productos. */
+    public function syncAllStock(): int
     {
-        $this->ensureToken();
+        $ids = ProductoMeli::whereNotNull('producto_id')->distinct()->pluck('producto_id');
+        $ids->each(fn ($id) => SubirExistenciaMercadoLibre::dispatch($this->config->empresa_id, $id));
 
-        $synced = 0;
-        $errors = 0;
+        return $ids->count();
+    }
 
-        ProductoMeli::with('producto')->chunk(50, function ($items) use (&$synced, &$errors) {
-            foreach ($items as $pm) {
-                try {
-                    $this->updateStock($pm->producto);
-                    $synced++;
-                } catch (\Throwable $e) {
-                    Log::error("ML sync stock error for producto {$pm->producto_id}: {$e->getMessage()}");
-                    $errors++;
+    // ==================== Ventas de Mercado Libre ====================
+
+    /**
+     * La existencia que manda es la de EventPOS: un aviso de publicación solo actualiza su estado. Antes copiaba
+     * la cantidad de Mercado Libre y podía borrar ventas de la tienda hechas al mismo tiempo.
+     */
+    public function procesarPublicacion(string $itemId): void
+    {
+        $pm = ProductoMeli::where('meli_item_id', $itemId)->first();
+        $item = $pm ? $this->getItem($itemId) : null;
+        if ($item) {
+            $pm->update(['status' => $item['status'] ?? $pm->status, 'price_usd' => $item['price'] ?? $pm->price_usd]);
+        }
+    }
+
+    /**
+     * Registra una venta y mueve la existencia UNA vez, aunque el aviso llegue varias veces: descuenta al
+     * quedar pagada y regresa las mismas piezas si se cancela.
+     */
+    public function procesarOrden(int $orderId, ?array $orden = null): ?MeliOrden
+    {
+        if ($orden === null) {
+            $this->ensureToken();
+            $r = $this->api()->get(self::BASE_URL . "/orders/{$orderId}");
+            if ($r->status() === 404 || $r->status() === 403) {
+                return null;
+            }
+            $orden = $r->throw()->json();
+        }
+        if ((int) ($orden['seller']['id'] ?? 0) !== (int) $this->config->seller_id) {
+            return null;
+        }
+        $fecha = Carbon::parse($orden['date_created'])->utc();
+
+        return Cache::lock("ml_orden_{$orderId}", 60)->block(30, fn () => DB::transaction(function () use ($orderId, $orden, $fecha) {
+            $fila = MeliOrden::where('meli_order_id', $orderId)->lockForUpdate()->first() ?? new MeliOrden(['meli_order_id' => $orderId, 'empresa_id' => $this->config->empresa_id]);
+            $previos = collect($fila->items ?? [])->values();
+            $items = collect($orden['order_items'] ?? [])->values()->map(fn ($i, $n) => [
+                'meli_item_id' => $i['item']['id'] ?? null, 'titulo' => $i['item']['title'] ?? '',
+                'cantidad' => (int) ($i['quantity'] ?? 0), 'precio' => (float) ($i['unit_price'] ?? 0),
+                'comision' => (float) ($i['sale_fee'] ?? 0), // por pieza
+                'piezas' => $previos[$n]['piezas'] ?? [],
+            ]);
+            $fila->fill([
+                'pack_id' => $orden['pack_id'] ?? null, 'status' => (string) $orden['status'], 'fecha' => $fecha,
+                'total' => (float) ($orden['total_amount'] ?? $items->sum(fn ($i) => $i['precio'] * $i['cantidad'])),
+                'comision' => round($items->sum(fn ($i) => $i['comision'] * $i['cantidad']), 2),
+                'comprador' => $orden['buyer']['nickname'] ?? null,
+            ]);
+
+            if ($fila->status === 'paid' && ! $fila->descontada_at) {
+                $items = $items->map(fn ($i) => ['piezas' => $this->descontar($i, $fecha, $orderId)] + $i);
+                $fila->descontada_at = now();
+                $sinLigar = $items->filter(fn ($i) => $i['piezas'] === [])->count();
+                $fila->aviso = $sinLigar ? 'Tiene productos que no estaban ligados a tu inventario: no se descontaron.' : null;
+            }
+            if ($fila->status === 'cancelled' && $fila->descontada_at && ! $fila->regresada_at) {
+                if (in_array('delivered', $orden['tags'] ?? [], true)) {
+                    $fila->aviso = 'Se canceló después de entregarse. Si te regresaron la mercancía, súmala en Inventario.';
+                } else {
+                    $items->each(fn ($i) => $this->moverPiezas($i['piezas'], 1, $orderId, 'Venta cancelada en Mercado Libre'));
+                    $fila->regresada_at = now();
+                    $fila->aviso = null;
                 }
             }
-        });
+            $fila->items = $items->all();
+            $fila->save();
 
-        return ['synced' => $synced, 'errors' => $errors];
+            return $fila;
+        }));
     }
 
-    // ==================== Webhooks ====================
-
-    public function handleItemNotification(array $notification): array
+    /** Descuenta un renglón y devuelve qué piezas salieron ([] = publicación sin ligar). */
+    private function descontar(array $item, Carbon $fecha, int $orderId): array
     {
-        $resource = $notification['resource'] ?? '';
-        $userId = $notification['user_id'] ?? null;
-
-        // Verify it's our seller
-        if ($userId && $this->config->seller_id && (int) $userId !== (int) $this->config->seller_id) {
-            return ['ignored' => true, 'reason' => 'not our seller'];
+        $pm = ProductoMeli::with('kits')->where('meli_item_id', $item['meli_item_id'])->first();
+        // Ligada después de la venta: la existencia que se capturó al ligar ya no incluía esa pieza.
+        if (! $pm || $pm->created_at->gt($fecha)) {
+            return [];
         }
+        // El costo de hoy: si después sube, la ganancia de esta venta no cambia.
+        $costo = fn ($id) => (float) Producto::whereKey($id)->value('precio_compra');
+        $piezas = $pm->kits->isNotEmpty()
+            ? $pm->kits->map(fn ($k) => ['producto_id' => $k->producto_id, 'cantidad' => $k->cantidad * $item['cantidad'], 'costo' => $costo($k->producto_id)])->all()
+            : ($pm->producto_id ? [['producto_id' => $pm->producto_id, 'cantidad' => $item['cantidad'], 'costo' => $costo($pm->producto_id)]] : []);
+        $this->moverPiezas($piezas, -1, $orderId, 'Vendido en Mercado Libre' . ($pm->kits->isNotEmpty() ? ' (kit)' : ''));
 
-        // Extract item ID from resource: /items/MLM123456
-        if (preg_match('/\/items\/(.+)$/', $resource, $matches)) {
-            $meliItemId = $matches[1];
-            return $this->handleItemUpdate($meliItemId);
-        }
-
-        if (preg_match('/\/orders\/(.+)$/', $resource, $matches)) {
-            $orderId = $matches[1];
-            return $this->handleOrderUpdate($orderId);
-        }
-
-        return ['ignored' => true, 'reason' => 'unknown resource'];
+        return $piezas;
     }
 
-    protected function handleItemUpdate(string $meliItemId): array
+    /** El cambio de existencia avisa solo a Mercado Libre (InventarioService::registrarCambio). */
+    private function moverPiezas(array $piezas, int $signo, int $orderId, string $nota): void
     {
-        $item = $this->getItem($meliItemId);
-        if (!$item) return ['error' => 'item not found'];
-
-        $pm = ProductoMeli::where('meli_item_id', $meliItemId)->first();
-        if (!$pm) return ['ignored' => true, 'reason' => 'not linked to any producto'];
-
-        // If stock changed on ML, update local
-        $mlStock = $item['available_quantity'] ?? 0;
-        if ($pm->producto->control_stock && $pm->producto->stock !== $mlStock) {
-            InventarioService::con(
-                ['tipo' => 'mercado_libre', 'referencia' => $meliItemId, 'nota' => 'Stock sincronizado desde Mercado Libre'],
-                fn () => $pm->producto->update(['stock' => $mlStock])
-            );
-        }
-
-        $pm->update([
-            'status' => $item['status'] ?? 'active',
-            'last_sync_at' => now(),
-        ]);
-
-        return ['synced' => true, 'producto_id' => $pm->producto_id];
-    }
-
-    protected function handleOrderUpdate(string $orderId): array
-    {
-        $this->ensureToken();
-
-        $response = Http::withToken($this->getAccessToken())
-            ->get(self::BASE_URL . "/orders/{$orderId}");
-
-        if ($response->failed()) {
-            return ['error' => 'failed to fetch order'];
-        }
-
-        $order = $response->json();
-
-        foreach ($order['order_items'] ?? [] as $orderItem) {
-            $meliItemId = $orderItem['item']['id'] ?? null;
-            $quantity = $orderItem['quantity'] ?? 0;
-
-            if (!$meliItemId || $quantity <= 0) continue;
-
-            $pm = ProductoMeli::where('meli_item_id', $meliItemId)->first();
-            if (!$pm) continue;
-
-            if ($pm->esKit()) {
-                foreach ($pm->kits()->with('producto')->get() as $kitComp) {
-                    if (!$kitComp->producto || !$kitComp->producto->control_stock) continue;
-                    InventarioService::con(
-                        ['tipo' => 'mercado_libre', 'referencia' => "ML orden {$orderId}", 'nota' => 'Vendido en Mercado Libre (kit)'],
-                        fn () => $kitComp->producto->decrement('stock', $quantity * $kitComp->cantidad)
-                    );
-                }
-                $this->updateKitStock($pm);
-            } else {
-                if (!$pm->producto || !$pm->producto->control_stock) continue;
+        foreach ($piezas as $p) {
+            $producto = Producto::lockForUpdate()->find($p['producto_id']);
+            if ($producto?->control_stock) {
                 InventarioService::con(
-                    ['tipo' => 'mercado_libre', 'referencia' => "ML orden {$orderId}", 'nota' => 'Vendido en Mercado Libre'],
-                    fn () => $pm->producto->decrement('stock', $quantity)
+                    ['tipo' => 'mercado_libre', 'referencia' => "ML {$orderId}", 'nota' => $nota],
+                    fn () => $producto->increment('stock', $signo * $p['cantidad'])
                 );
-                $this->updateStock($pm->producto);
             }
         }
+    }
 
-        return ['synced' => true, 'order_id' => $orderId];
+    /** Busca ventas con cambios desde la última revisión, por si se perdió un aviso. Devuelve cuántas revisó. */
+    public function revisarOrdenes(): int
+    {
+        $this->ensureToken();
+        $empezo = now();
+        // Una hora de traslape: repetir una orden no la descuenta dos veces.
+        $desde = ($this->config->ordenes_revisadas_at ?? $this->config->conectado_at ?? now())->copy()->subHour();
+        $total = 0;
+        for ($offset = 0; $offset < 5000; $offset += 50) {
+            $r = $this->api()->get(self::BASE_URL . '/orders/search', [
+                'seller' => $this->config->seller_id, 'order.date_last_updated.from' => $desde->utc()->format('Y-m-d\TH:i:s.000\Z'),
+                'sort' => 'date_asc', 'limit' => 50, 'offset' => $offset,
+            ])->throw();
+            $ordenes = $r->json('results') ?? [];
+            foreach ($ordenes as $o) {
+                $this->procesarOrden((int) $o['id'], $o);
+                $total++;
+            }
+            if (count($ordenes) < 50) {
+                break;
+            }
+        }
+        $this->config->update(['ordenes_revisadas_at' => $empezo]);
+
+        return $total;
     }
 
     // ==================== Categories ====================
@@ -723,24 +675,11 @@ class MercadoLibreService
 
     protected function getAccessToken(): string
     {
-        $isSandbox = $this->config->sandbox_mode ?? false;
-
-        if ($isSandbox) {
-            if ($this->config->isTestTokenExpiringSoon()) {
-                $this->refreshToken();
-            }
-            if (!$this->config->test_access_token) {
-                throw new \Exception('No hay token de usuario de prueba. Conecta el usuario de prueba desde la configuración de Mercado Libre.');
-            }
-            return $this->config->test_access_token;
-        }
-
-        if ($this->config->isTokenExpiringSoon()) {
+        if ($this->config?->isTokenExpiringSoon()) {
             $this->refreshToken();
         }
-
-        if (!$this->config->access_token) {
-            throw new \Exception('No hay token de acceso');
+        if (! $this->isConnected()) {
+            throw new \Exception('Mercado Libre no está conectado');
         }
 
         return $this->config->access_token;
@@ -748,17 +687,7 @@ class MercadoLibreService
 
     protected function ensureToken(): void
     {
-        if (!$this->isConnected()) {
-            throw new \Exception('Mercado Libre no está conectado');
-        }
-
         $this->getAccessToken();
-    }
-
-    protected function mxnToUsd(float $mxn, ?float $rate = null): float
-    {
-        $rate ??= config('services.mercadolibre.usd_rate', 0.05);
-        return $mxn * $rate;
     }
 
     protected function uploadItemPicture(string $path): array
@@ -845,13 +774,56 @@ class MercadoLibreService
 
     // ==================== Import from ML ====================
 
+    /** Por qué una publicación no se puede ligar a un producto, o null. */
+    private static function noLigable(array $body): ?string
+    {
+        return match (true) {
+            ! empty($body['variations']) => 'Tiene variantes (talla, color): todavía no se puede ligar.',
+            ($body['shipping']['logistic_type'] ?? null) === 'fulfillment' => 'Está en Full: su existencia la maneja Mercado Libre.',
+            default => null,
+        };
+    }
+
+    private static function candidatos(): \Illuminate\Support\Collection
+    {
+        return Producto::where('es_kit', false)->get(['id', 'nombre', 'precio', 'stock', 'codigo', 'codigo_barras']);
+    }
+
+    /**
+     * Producto que corresponde a una publicación. `seguro` = mismo código o mismo nombre. Uno solo parecido
+     * ("Labial rojo 01" y "Labial rojo 02") lo confirma el usuario: ligar mal manda la existencia de otro.
+     *
+     * @return array{producto: Producto, seguro: bool, similitud: int}|null
+     */
+    private static function emparejar(array $body, \Illuminate\Support\Collection $candidatos): ?array
+    {
+        $codigos = collect($body['attributes'] ?? [])->whereIn('id', ['GTIN', 'SELLER_SKU'])->pluck('value_name')
+            ->push($body['seller_custom_field'] ?? null)->map(fn ($c) => ltrim(trim((string) $c), '0'))->filter();
+        $titulo = mb_strtolower(trim($body['title']));
+        $mejor = null;
+        $pctMejor = 78;
+        foreach ($candidatos as $p) {
+            foreach ([$p->codigo_barras, $p->codigo] as $codigo) {
+                if (filled($codigo) && $codigos->contains(ltrim(trim($codigo), '0'))) {
+                    return ['producto' => $p, 'seguro' => true, 'similitud' => 100];
+                }
+            }
+            similar_text($titulo, mb_strtolower(trim($p->nombre)), $pct);
+            if ($pct >= $pctMejor) {
+                [$mejor, $pctMejor] = [$p, $pct];
+            }
+        }
+        // Dos productos con el mismo nombre: tampoco es seguro cuál es.
+        $iguales = $mejor ? $candidatos->filter(fn ($p) => mb_strtolower(trim($p->nombre)) === $titulo)->count() : 0;
+
+        return $mejor ? ['producto' => $mejor, 'seguro' => $iguales === 1, 'similitud' => (int) round($pctMejor)] : null;
+    }
+
     public function getMisPublicaciones(int $offset = 0, int $limit = 50): array
     {
         $this->ensureToken();
 
-        $sellerId = $this->config->sandbox_mode
-            ? ($this->config->test_user['id'] ?? $this->config->seller_id)
-            : $this->config->seller_id;
+        $sellerId = $this->config->seller_id;
 
         if (!$sellerId) {
             throw new \Exception('No hay seller_id configurado');
@@ -875,6 +847,7 @@ class MercadoLibreService
             return ['items' => [], 'paging' => $paging];
         }
 
+        $candidatos = self::candidatos();
         $chunks = array_chunk($itemIds, 20);
         $items = [];
 
@@ -898,6 +871,8 @@ class MercadoLibreService
                             'condition' => $body['condition'] ?? 'new',
                             'listing_type_id' => $body['listing_type_id'] ?? null,
                             'permalink' => $body['permalink'] ?? null,
+                            'no_ligable' => self::noLigable($body),
+                            'match' => self::emparejar($body, $candidatos),
                         ];
                     }
                 }
@@ -909,10 +884,6 @@ class MercadoLibreService
             ->get()
             ->keyBy('meli_item_id');
 
-        // Cargar todos los productos sin ML para fuzzy match
-        $candidatos = Producto::where('es_kit', false)->whereDoesntHave('mercadoLibre')
-            ->get(['id', 'nombre', 'precio', 'stock']);
-
         foreach ($items as &$item) {
             $ligado = $yaLigados[$item['meli_item_id']] ?? null;
             $item['ya_importado'] = (bool) $ligado;
@@ -922,31 +893,11 @@ class MercadoLibreService
                 'nombre' => $ligado->producto->nombre,
             ] : null;
 
-            if (!$ligado) {
-                $titleNorm = mb_strtolower(trim($item['title']));
-                $mejorMatch = null;
-                $mejorPct = 0;
-
-                foreach ($candidatos as $candidato) {
-                    similar_text($titleNorm, mb_strtolower(trim($candidato->nombre)), $pct);
-                    if ($pct > $mejorPct && $pct >= 78) {
-                        $mejorPct = $pct;
-                        $mejorMatch = $candidato;
-                    }
-                }
-
-                $item['match_producto'] = $mejorMatch ? [
-                    'id' => $mejorMatch->id,
-                    'nombre' => $mejorMatch->nombre,
-                    'precio' => $mejorMatch->precio,
-                    'stock' => $mejorMatch->stock,
-                    'similitud' => round($mejorPct),
-                ] : null;
-                $item['accion'] = $mejorMatch ? 'ligar' : 'crear';
-            } else {
-                $item['match_producto'] = null;
-                $item['accion'] = 'ya_ligado';
-            }
+            $match = $ligado ? null : $item['match'];
+            unset($item['match']);
+            $item['match_producto'] = $match ? $match['producto']->only(['id', 'nombre', 'precio', 'stock'])
+                + ['similitud' => $match['similitud'], 'seguro' => $match['seguro']] : null;
+            $item['accion'] = $ligado ? 'ya_ligado' : ($match ? 'ligar' : 'crear');
         }
 
         return ['items' => $items, 'paging' => $paging];
@@ -972,18 +923,25 @@ class MercadoLibreService
         return null;
     }
 
-    public function importarProductos(array $meliItemIds): array
+    /**
+     * @param  array<string, int|null>  $ligas  Lo que eligió el usuario por publicación: id del producto, o null = crear uno nuevo.
+     */
+    public function importarProductos(array $meliItemIds, array $ligas = []): array
     {
         $this->ensureToken();
 
         $importados = [];
         $errores = [];
+        $candidatos = self::candidatos();
 
         foreach (array_chunk($meliItemIds, 20) as $chunk) {
             $detailResp = Http::withToken($this->getAccessToken())
                 ->get(self::BASE_URL . '/items', ['ids' => implode(',', $chunk)]);
 
-            if ($detailResp->failed()) continue;
+            if ($detailResp->failed()) {
+                $errores[] = ['id' => null, 'error' => 'Mercado Libre no respondió por ' . count($chunk) . ' publicaciones. Intenta de nuevo.'];
+                continue;
+            }
 
             foreach ($detailResp->json() as $entry) {
                 if (($entry['code'] ?? 200) !== 200 || !isset($entry['body'])) continue;
@@ -996,21 +954,22 @@ class MercadoLibreService
                     continue;
                 }
 
-                try {
-                    // Fuzzy match por nombre entre productos sin ML link
-                    $producto = null;
-                    $titleNorm = mb_strtolower(trim($body['title']));
-                    $mejorPct = 0;
+                if ($motivo = self::noLigable($body)) {
+                    $errores[] = ['id' => $meliId, 'error' => ($body['title'] ?? $meliId) . ': ' . $motivo];
+                    continue;
+                }
 
-                    Producto::where('es_kit', false)->whereDoesntHave('mercadoLibre')
-                        ->get(['id', 'nombre'])
-                        ->each(function ($candidato) use ($titleNorm, &$producto, &$mejorPct) {
-                            similar_text($titleNorm, mb_strtolower(trim($candidato->nombre)), $pct);
-                            if ($pct > $mejorPct && $pct >= 78) {
-                                $mejorPct = $pct;
-                                $producto = $candidato->fresh();
-                            }
-                        });
+                try {
+                    if (array_key_exists($meliId, $ligas)) {
+                        $producto = $ligas[$meliId] ? Producto::where('es_kit', false)->findOrFail($ligas[$meliId]) : null;
+                    } else {
+                        $match = self::emparejar($body, $candidatos);
+                        if ($match && ! $match['seguro']) {
+                            $errores[] = ['id' => $meliId, 'error' => "{$body['title']}: se parece a \"{$match['producto']->nombre}\". Elige si es el mismo."];
+                            continue;
+                        }
+                        $producto = $match ? $match['producto']->fresh() : null;
+                    }
 
                     $accion = 'ligado';
 
@@ -1030,6 +989,7 @@ class MercadoLibreService
                             'marca_id' => $this->marcaDesdeAtributos($body['attributes'] ?? []),
                         ]);
                         $accion = 'creado';
+                        $candidatos->push($producto);
                     } else {
                         // Existe — solo actualizar disponible_ml
                         $producto->update(['disponible_ml' => true]);
@@ -1045,6 +1005,11 @@ class MercadoLibreService
                         'last_sync_at' => now(),
                     ]);
 
+                    // Desde aquí manda la existencia de EventPOS.
+                    if ($this->config->auto_sync_stock) {
+                        SubirExistenciaMercadoLibre::dispatch($this->config->empresa_id, $producto->id);
+                    }
+
                     $importados[] = ['id' => $meliId, 'producto_id' => $producto->id, 'nombre' => $producto->nombre, 'accion' => $accion];
                 } catch (\Throwable $e) {
                     $errores[] = ['id' => $meliId, 'error' => $e->getMessage()];
@@ -1055,58 +1020,7 @@ class MercadoLibreService
         return ['importados' => $importados, 'errores' => $errores];
     }
 
-    // ==================== Sandbox / Test Users ====================
-
-    public function createTestUser(): array
-    {
-        if (!$this->config || !$this->config->access_token) {
-            throw new \Exception('Debes estar conectado con tu cuenta real para crear usuarios de prueba');
-        }
-
-        // Always use real account token — ML requires it to create test users
-        $response = Http::withToken($this->config->access_token)
-            ->asJson()
-            ->post(self::BASE_URL . '/users/test_user', [
-                'site_id' => $this->config->site_id ?? 'MLM',
-            ]);
-
-        if ($response->failed()) {
-            throw new \Exception('Error al crear usuario de prueba: ' . $response->body());
-        }
-
-        $data = $response->json();
-
-        return [
-            'id' => $data['id'],
-            'nickname' => $data['nickname'],
-            'password' => $data['password'],
-            'site_status' => $data['site_status'] ?? 'active',
-            'site_id' => $this->config->site_id ?? 'MLM',
-        ];
-    }
-
     // ==================== Kits ====================
-
-    public function updateKitStock(ProductoMeli $pm): bool
-    {
-        $this->ensureToken();
-
-        $stock = $pm->stockDisponible();
-
-        $response = Http::withToken($this->getAccessToken())
-            ->asJson()
-            ->put(self::BASE_URL . "/items/{$pm->meli_item_id}", [
-                'available_quantity' => max(0, $stock),
-            ]);
-
-        if ($response->failed()) {
-            Log::error("ML kit stock update failed for {$pm->meli_item_id}: " . $response->body());
-            return false;
-        }
-
-        $pm->update(['last_sync_at' => now()]);
-        return true;
-    }
 
     public function setKitComponentes(ProductoMeli $pm, array $componentes): void
     {
@@ -1121,6 +1035,7 @@ class MercadoLibreService
             ]);
         }
 
-        $this->updateKitStock($pm);
+        $pm->load('kits');
+        $this->subirExistencia($pm);
     }
 }

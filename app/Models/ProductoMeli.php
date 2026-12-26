@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -11,7 +12,7 @@ class ProductoMeli extends Model
     protected $table = 'producto_meli';
 
     protected $fillable = [
-        'producto_id', 'meli_item_id', 'status', 'listing_type_id',
+        'empresa_id', 'producto_id', 'meli_item_id', 'status', 'listing_type_id',
         'price_usd', 'last_sync_at', 'published_at',
     ];
 
@@ -20,6 +21,16 @@ class ProductoMeli extends Model
         'last_sync_at' => 'datetime',
         'published_at' => 'datetime',
     ];
+
+    protected static function booted(): void
+    {
+        static::addGlobalScope('tenant', function (Builder $q) {
+            if (app()->bound('tenant_id')) {
+                $q->where('producto_meli.empresa_id', app('tenant_id'));
+            }
+        });
+        static::creating(fn (self $m) => $m->empresa_id ??= app()->bound('tenant_id') ? app('tenant_id') : null);
+    }
 
     public function producto(): BelongsTo
     {
@@ -39,15 +50,9 @@ class ProductoMeli extends Model
     public function stockDisponible(): int
     {
         if ($this->esKit()) {
-            $min = null;
-            foreach ($this->kits()->with('producto')->get() as $comp) {
-                if (!$comp->producto || $comp->cantidad <= 0) continue;
-                $disponible = (int) floor($comp->producto->stock / $comp->cantidad);
-                if ($min === null || $disponible < $min) {
-                    $min = $disponible;
-                }
-            }
-            return max(0, $min ?? 0);
+            // Una pieza eliminada deja el kit en 0: ya no se puede armar.
+            return max(0, (int) $this->kits()->with('producto')->get()
+                ->map(fn ($k) => intdiv((int) ($k->producto?->stock ?? 0), max(1, $k->cantidad)))->min());
         }
 
         return max(0, $this->producto?->stock ?? 0);
