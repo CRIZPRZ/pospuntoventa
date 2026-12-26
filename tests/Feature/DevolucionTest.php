@@ -169,18 +169,55 @@ class DevolucionTest extends TestCase
     public function test_credito_baja_la_deuda_y_solo_regresa_lo_ya_abonado(): void
     {
         $venta = $this->vender(['tipo_pago' => 'credito', 'cliente_id' => $this->cliente->id]);
-        $abono = Request::create('/x', 'POST', ['cliente_id' => $this->cliente->id, 'venta_id' => $venta->id, 'monto' => 450, 'metodo_pago' => 'efectivo']);
-        app(AbonoController::class)->store($abono);
+        $this->user->givePermissionTo(Permission::findOrCreate('gestionar abonos', 'web'));
+        $this->postJson('/api/abonos', ['cliente_id' => $this->cliente->id, 'venta_id' => $venta->id, 'monto' => 450, 'metodo_pago' => 'efectivo'])->assertCreated();
 
         $r = $this->devolver($venta, 1)->assertCreated(); // debe 50: se cancela la deuda y se regresan 50
         $this->assertSame('mixto', $r->json('tipo_pago'));
         $this->assertEquals(0, $this->cliente->fresh()->saldo_credito);
         $this->assertEquals(-50, $this->caja->fresh()->total_efectivo);
         $this->assertEquals(450, $this->caja->fresh()->total_credito);
+        $this->assertEquals(900, $this->getJson('/api/caja/actual')->json('efectivo_esperado')); // 500 de fondo + 450 del abono − 50
 
         $resumen = app(AbonoController::class)->resumen($this->cliente->fresh())->getData(true);
         $this->assertCount(1, $resumen['ventas_pendientes']);
         $this->assertEquals(0, $resumen['ventas_pendientes'][0]['pendiente']);
+    }
+
+    public function test_cancelar_una_venta_a_credito_quita_su_deuda(): void
+    {
+        $credito = ['tipo_pago' => 'credito', 'cliente_id' => $this->cliente->id];
+        $a = $this->vender($credito, 3);
+        $this->vender($credito, 2);
+        $efectivo = $this->vender(['cliente_id' => $this->cliente->id], 1);
+
+        $this->postJson("/api/ventas/{$efectivo->id}/cancelar")->assertOk();
+        $this->assertEquals(500, $this->cliente->fresh()->saldo_credito); // de contado: la deuda no cambia
+        $this->postJson("/api/ventas/{$a->id}/cancelar")->assertOk();
+        $this->postJson("/api/ventas/{$a->id}/cancelar")->assertStatus(422);
+        $this->assertEquals(200, $this->cliente->fresh()->saldo_credito);
+        $this->assertEquals(200, $this->caja->fresh()->total_credito);
+        $this->assertSame(8, $this->blusa->fresh()->stock);
+        $this->artisan('clientes:revisar-deudas')->expectsOutputToContain('cuadran')->assertSuccessful();
+
+        $this->cliente->fresh()->update(['saldo_credito' => 500]); // como quedaban antes
+        $this->artisan('clientes:revisar-deudas')->expectsOutputToContain($a->folio)->assertSuccessful();
+    }
+
+    public function test_si_ya_abono_no_se_cancela_y_la_devolucion_le_regresa_su_dinero(): void
+    {
+        $this->user->givePermissionTo(Permission::findOrCreate('gestionar abonos', 'web'));
+        $venta = $this->vender(['tipo_pago' => 'credito', 'cliente_id' => $this->cliente->id]);
+        $this->postJson('/api/abonos', ['cliente_id' => $this->cliente->id, 'monto' => 200, 'metodo_pago' => 'efectivo'])->assertCreated(); // al cliente, sin venta
+
+        $this->postJson("/api/ventas/{$venta->id}/cancelar")->assertStatus(422)->assertJsonFragment(['message' => 'El cliente ya abonó a esta venta. Usa "Devolver productos": quita lo que falta por pagar y te dice cuánto regresarle.']);
+        $this->assertSame('completada', $venta->fresh()->estado);
+        $this->assertEquals(300, $this->cliente->fresh()->saldo_credito);
+        $this->assertSame(5, $this->blusa->fresh()->stock);
+
+        $this->devolver($venta, 5)->assertCreated();
+        $this->assertEquals(0, $this->cliente->fresh()->saldo_credito);
+        $this->assertEquals(500, $this->getJson('/api/caja/actual')->json('efectivo_esperado')); // entraron 200 y se regresaron
     }
 
     public function test_reglas_de_dinero_stock_y_factura(): void

@@ -540,7 +540,7 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
 - **Pasar dinero al cerrar (2026-12-22)**: `POST /caja/cerrar` acepta `guardar {fondo_id, monto}` (monto ≤ contado). Registra el traspaso y cierra en la misma transacción; `efectivo_contado` de la caja queda en lo que se quedó (contado − monto) y la diferencia no cambia. En `CerrarCaja.jsx` se elige la caja y cuánto se queda (default: fondo mínimo de apertura). Con la principal cerrada no se puede mover su dinero.
 - La pantalla Caja ya no tiene el botón "Registrar gasto" (decisión del dueño, 2026-12-22); el gasto solo se registra desde Cerrar caja ("Registrar un gasto que faltó").
 - **Ver cómo se contó un turno (2026-12-22)**: ojito en Caja → Historial de cortes (`DetalleCorteModal.jsx`). `POST /caja/cerrar` y `/caja/entregar` aceptan `conteo: [{valor, cantidad}]` (opcional), guardado en `cajas.conteo` (JSON `{piezas, guardado, guardado_en}`, migración `2026_12_22_000001`). `GET /caja/cortes/{id}` devuelve el detalle: piezas, fondo, ventas en efectivo, entradas, salidas, `esperado`, `contado` y `diferencia`. Si al cerrar se pasó dinero a otra caja, `esperado`/`contado` son los de ANTES de pasarlo y `se_quedo` lo que quedó. Ahora respeta sucursal y dueño del turno (antes cualquier usuario del negocio podía abrir el de otro). Los turnos cerrados antes no tienen desglose, solo el total.
-- No están conectados: abonos y el fondo con que se abre caja (se sigue escribiendo a mano). Un pago a proveedor en efectivo ya baja la caja (ver "Pagos a proveedores y la caja"): no registrarlo además como gasto, se restaría dos veces.
+- No está conectado el fondo con que se abre caja (se sigue escribiendo a mano). Un abono en efectivo ya sube la caja (ver "Abonos de clientes y la caja"). Un pago a proveedor en efectivo ya baja la caja (ver "Pagos a proveedores y la caja"): no registrarlo además como gasto, se restaría dos veces.
 - Test: `tests/Feature/CajaChicaGrandeTest.php`.
 
 ## Instalable de Windows desde superadmin (2026-12-20)
@@ -689,7 +689,7 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
 
 ## Filtro por empleado en Ventas y Reportes (2026-12-24)
 - `user_id` (quien registró la venta) en `GET /ventas` y en `reportes/general`, `ventas-por-dia`, `productos-top`, `categorias`, `marcas` y `estrellas`; se combina con los demás filtros. Lista para el selector: `GET /reportes/empleados` (`ver ventas` o `ver reportes`), solo quienes tienen ventas; no usar `/usuarios`, que exige `ver usuarios`.
-- Con empleado no hay meta (`null`) y la pantalla oculta inventario, crédito pendiente y abonos: no son de una persona (`abonos` no guarda quién lo recibió). Una devolución se resta a quien la registró.
+- Con empleado no hay meta (`null`) y la pantalla oculta inventario, crédito pendiente y abonos: no son de una persona (los abonos anteriores al 2026-12-26 no guardan quién los recibió). Una devolución se resta a quien la registró.
 - Las pruebas corren en SQLite, que NO falla con una columna inexistente entre comillas (la toma como texto): revisar que la columna exista en MySQL antes de filtrar por ella.
 - Test en `ReportesCategoriaTest`.
 
@@ -753,3 +753,17 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
 - **Límite**: una venta guardada toma la fecha y la caja del momento en que se registra, no del cobro. Hay que dejar que se registren antes de cerrar caja.
 - Migración `2026_12_26_000002`: desplegar el backend antes que el frontend.
 - Test: `VentaLibreTest::test_reenviar_el_mismo_cobro_no_lo_registra_doble`.
+
+## Abonos de clientes y la caja (2026-12-26)
+- **Bug resuelto**: un abono en efectivo no subía lo que debía haber en la caja y al cerrar salía como sobrante. Ahora `abonos.caja_id` dice a qué turno entró y `CajaDineroService::resumenCaja()` lo suma (`abonos_clientes` en `GET /caja/actual` y en el detalle del turno). No crea un movimiento de caja: el corte lo sumaría dos veces.
+- `POST /abonos` acepta `caja_id`: id = entró a esa caja abierta; `null` = no entró a la caja (`fuera_de_caja`). Si no viene (apps de Windows anteriores) usa la caja abierta de quien registra o, si no tiene, la única abierta de la sucursal; con varias no adivina. También guarda `user_id`, quién lo recibió. Los abonos anteriores no tienen caja ni usuario.
+- `GET /api/abonos/cajas` (`gestionar abonos`): cajas abiertas, con `sugerida`. La regla para elegir caja es la misma que en pagos a proveedores y vive en `CajaDineroService` (`cajaSugerida`, `opciones`).
+- **Bug resuelto**: el corte sumaba al efectivo todos los abonos, también tarjeta y transferencia. Ahora solo efectivo que no sea `fuera_de_caja` (cambia el total de cortes pasados que tenían esos abonos). En el corte por periodo `pagos_clientes` es solo lo de la caja y `pagos_clientes_otros` lo demás. En el del día, `pagos_clientes` es todo y `dinero_caja.pagos_clientes` lo de la caja.
+- Test: `tests/Feature/AbonoCajaTest.php`.
+
+## Cancelar una venta a crédito baja la deuda (2026-12-26)
+- **Bug resuelto**: `VentaController@cancelar` no tocaba `clientes.saldo_credito` y el cliente seguía debiendo una venta cancelada. Ahora `deudaPorQuitar()` resta lo que quedó a crédito.
+- Si el cliente ya abonó, aunque sea en parte, responde 422 y pide usar "Devolver productos", que baja lo que falta y regresa el resto. Se considera abonada si la venta tiene abonos propios o si el cliente debe menos que esa venta (los abonos de la pantalla son al cliente, sin `venta_id`). Se revisa antes de cancelar el CFDI.
+- La venta se bloquea al cancelar: dos clics no regresan dos veces existencias ni deuda.
+- `php artisan clientes:revisar-deudas` (solo lectura) lista a los clientes cuya deuda no cuadra por ventas canceladas antes de este arreglo. No corrige nada.
+- Test: `DevolucionTest`.

@@ -3,10 +3,12 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\Abono;
+use App\Models\Caja;
 use App\Models\Venta;
 use App\Models\Cliente;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
+use App\Services\CajaDineroService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -15,10 +17,16 @@ class AbonoController extends Controller
 {
     use ScopesBySucursal;
 
+    private const RELACIONES = ['venta', 'cliente', 'caja:id,user_id,estado', 'caja.user:id,name'];
+
+    public function __construct(private CajaDineroService $dinero)
+    {
+    }
+
     public function index(Request $request)
     {
         $query = $this->applySucursalScope(
-            Abono::with(['venta', 'cliente'])->latest()
+            Abono::with(self::RELACIONES)->latest()
         );
 
         if ($request->filled('cliente_id')) {
@@ -32,6 +40,12 @@ class AbonoController extends Controller
         return response()->json($query->get());
     }
 
+    /** Cajas abiertas a las que puede entrar un abono en efectivo; `sugerida` = la que se elige sola. */
+    public function cajas(Request $request)
+    {
+        return response()->json(['data' => $this->dinero->opciones($request->user(), $this->sucursalId())]);
+    }
+
     public function store(Request $request)
     {
         $data = $request->validate([
@@ -41,9 +55,10 @@ class AbonoController extends Controller
             'metodo_pago' => ['required', Rule::in(['efectivo', 'tarjeta', 'transferencia'])],
             'referencia' => ['nullable', 'string', 'max:255'],
             'notas' => ['nullable', 'string'],
+            'caja_id' => ['nullable', 'integer'],
         ]);
 
-        $result = DB::transaction(function () use ($data) {
+        $result = DB::transaction(function () use ($data, $request) {
             $cliente = Cliente::lockForUpdate()->findOrFail($data['cliente_id']);
 
             if ($data['venta_id'] ?? null) {
@@ -62,6 +77,8 @@ class AbonoController extends Controller
                 }
             }
 
+            $caja = $this->cajaDestino($data['metodo_pago'], $request);
+
             $abono = Abono::create([
                 'venta_id' => $data['venta_id'] ?? null,
                 'cliente_id' => $cliente->id,
@@ -69,14 +86,40 @@ class AbonoController extends Controller
                 'metodo_pago' => $data['metodo_pago'],
                 'referencia' => $data['referencia'] ?? null,
                 'notas' => $data['notas'] ?? null,
+                'caja_id' => $caja?->id,
+                'fuera_de_caja' => $data['metodo_pago'] === 'efectivo' && $request->exists('caja_id') && ! $caja,
+                'user_id' => $request->user()->id,
             ]);
 
             $cliente->decrement('saldo_credito', $data['monto']);
 
-            return $abono->load(['venta', 'cliente']);
+            return $abono->load(self::RELACIONES);
         });
 
         return response()->json($result, 201);
+    }
+
+    /**
+     * Caja a la que entra el efectivo, para sumarlo a lo que debe haber. `caja_id` en la petición: id = entró a
+     * esa caja; null = no entró a la caja. Si no viene (app de escritorio anterior) se usa la sugerida.
+     */
+    private function cajaDestino(string $metodo, Request $request): ?Caja
+    {
+        if ($metodo !== 'efectivo') {
+            return null;
+        }
+        $elegida = $request->exists('caja_id');
+        $id = $elegida ? $request->input('caja_id') : $this->dinero->cajaSugerida($request->user(), $this->sucursalId())?->id;
+
+        // Bloqueada: el abono no puede entrar mientras se está cerrando ese turno.
+        $caja = $id ? $this->applySucursalScope(Caja::whereKey($id))->lockForUpdate()->first() : null;
+        if ($caja?->estado !== 'abierta') {
+            abort_if($id && $elegida, 422, 'Esa caja ya se cerró. Elige otra o "No entró a la caja".');
+
+            return null;
+        }
+
+        return $caja;
     }
 
     public function resumen(Cliente $cliente)

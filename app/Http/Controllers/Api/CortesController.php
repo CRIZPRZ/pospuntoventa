@@ -106,7 +106,9 @@ class CortesController extends Controller
         if ($sucursalId) {
             $abonosQuery->where('sucursal_id', $sucursalId);
         }
-        $pagosClientes = $abonosQuery->sum('monto');
+        $pagosClientes = (clone $abonosQuery)->sum('monto');
+        // Al efectivo solo se suma lo que se recibió en efectivo y entró a la caja.
+        $clientesCaja  = $abonosQuery->where('metodo_pago', 'efectivo')->where('fuera_de_caja', false)->sum('monto');
 
         // Del efectivo solo se resta lo que se pagó en efectivo y era de la caja.
         $pagosProveedores = 0;
@@ -152,7 +154,7 @@ class CortesController extends Controller
             ->values();
 
         $cajeroNombre    = $cajeroId ? ($ventas->first()->cajero_nombre ?? 'N/A') : 'TODOS';
-        $totalDineroCaja = $fondoInicial + $entradaCambio + $totalEfectivo + $pagosClientes - $proveedoresCaja - $salidasCaja;
+        $totalDineroCaja = $fondoInicial + $entradaCambio + $totalEfectivo + $clientesCaja - $proveedoresCaja - $salidasCaja;
 
         return response()->json([
             'id'         => null,
@@ -169,7 +171,7 @@ class CortesController extends Controller
             'dinero_caja' => [
                 'pagos_efectivo'    => $totalEfectivo,
                 'entradas_efectivo' => $fondoInicial + $entradaCambio,
-                'pagos_clientes'    => $pagosClientes,
+                'pagos_clientes'    => $clientesCaja,
                 'pago_proveedores'  => $proveedoresCaja,
                 'salidas_caja'      => $salidasCaja,
                 'total'             => $totalDineroCaja,
@@ -237,12 +239,13 @@ class CortesController extends Controller
             ->selectRaw($dia("$t.created_at").' as fecha, SUM(monto) as total')
             ->groupBy('fecha')->pluck('total', 'fecha');
 
-        $abonos = $porDiaSimple($scope(DB::table('abonos'), 'abonos', false), 'abonos');
-        // `pagos_proveedores` = efectivo de la caja (lo que baja el neto); los demás van aparte, solo informativos.
-        $deCaja = fn (bool $si) => $porDiaSimple($scope(DB::table('pagos_proveedores'), 'pagos_proveedores', false)
-            ->whereRaw(($si ? '' : 'NOT ') . "(metodo_pago = 'efectivo' AND fuera_de_caja = 0)"), 'pagos_proveedores');
-        $proveedores = $deCaja(true);
-        $proveedoresOtros = $deCaja(false);
+        // `pagos_clientes` y `pagos_proveedores` = efectivo de la caja (lo que cambia el neto); lo demás va aparte, solo informativo.
+        $deCaja = fn (string $t, bool $si) => $porDiaSimple($scope(DB::table($t), $t, false)
+            ->whereRaw(($si ? '' : 'NOT ') . "(metodo_pago = 'efectivo' AND fuera_de_caja = 0)"), $t);
+        $abonos = $deCaja('abonos', true);
+        $abonosOtros = $deCaja('abonos', false);
+        $proveedores = $deCaja('pagos_proveedores', true);
+        $proveedoresOtros = $deCaja('pagos_proveedores', false);
 
         $movCaja = fn (string $columna) => DB::table('movimientos_caja')
             ->join('cajas as cm', 'cm.id', '=', "movimientos_caja.$columna")
@@ -294,6 +297,7 @@ class CortesController extends Controller
             'fecha_inicio'        => $desde,
             'fecha_fin'           => $hasta,
             'por_dia'             => $porDia,
+            'pagos_clientes_otros' => (float) $abonosOtros->sum(),
             'pagos_proveedores_otros' => (float) $proveedoresOtros->sum(),
             'ventas_departamento' => $deptos,
         ]);

@@ -212,6 +212,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::get('abonos', [AbonoController::class, 'index']);
     });
     Route::middleware('can:gestionar abonos')->group(function () {
+        Route::get('abonos/cajas', [AbonoController::class, 'cajas']);
         Route::post('abonos', [AbonoController::class, 'store']);
     });
 

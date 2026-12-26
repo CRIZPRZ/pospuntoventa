@@ -41,9 +41,7 @@ class PagoProveedorController extends Controller
         }
 
         // Cajas abiertas de donde puede salir un pago en efectivo; `sugerida` = la que se elige sola.
-        $sugerida = $this->cajaSugerida($request->user())?->id;
-        $cajas = $this->cajasAbiertas()->with('user:id,name')->get()
-            ->map(fn (Caja $c) => ['id' => $c->id, 'nombre' => $c->user?->name, 'sugerida' => $c->id === $sugerida]);
+        $cajas = $this->dinero->opciones($request->user(), $this->sucursalId());
 
         return response()->json(['data' => $query->get(), 'cajas' => $cajas]);
     }
@@ -110,7 +108,7 @@ class PagoProveedorController extends Controller
         DB::transaction(function () use ($pago, $request) {
             $elegida = $request->exists('caja_id');
             $anterior = $pago->getOriginal('caja_id');
-            $id = $elegida ? $request->input('caja_id') : ($pago->exists ? $anterior : $this->cajaSugerida($request->user())?->id);
+            $id = $elegida ? $request->input('caja_id') : ($pago->exists ? $anterior : $this->dinero->cajaSugerida($request->user(), $this->sucursalId())?->id);
             if ($pago->metodo_pago !== 'efectivo') {
                 $id = null;
             }
@@ -140,22 +138,6 @@ class PagoProveedorController extends Controller
             }
             $pago->save();
         });
-    }
-
-    private function cajasAbiertas()
-    {
-        return $this->applySucursalScope(Caja::where('estado', 'abierta'))->orderBy('id');
-    }
-
-    /** La caja abierta de quien registra; si no tiene, la única abierta de la sucursal. */
-    private function cajaSugerida($user): ?Caja
-    {
-        if ($propia = $this->dinero->cajaAbierta($user, $this->sucursalId())) {
-            return $propia;
-        }
-        $abiertas = $this->cajasAbiertas()->limit(2)->get();
-
-        return $abiertas->count() === 1 ? $abiertas[0] : null;
     }
 
     /**

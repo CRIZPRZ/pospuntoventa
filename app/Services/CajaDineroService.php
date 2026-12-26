@@ -2,12 +2,15 @@
 
 namespace App\Services;
 
+use App\Models\Abono;
 use App\Models\Caja;
 use App\Models\FondoCaja;
 use App\Models\MovimientoCaja;
 use App\Models\PagoProveedor;
 use App\Models\Sucursal;
 use App\Models\User;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -31,6 +34,34 @@ class CajaDineroService
             ->first();
     }
 
+    /** Turnos abiertos de la sucursal. */
+    public function cajasAbiertas(?int $sucursalId): Builder
+    {
+        return Caja::where('estado', 'abierta')
+            ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
+            ->orderBy('id');
+    }
+
+    /** Caja que se elige sola para un pago o un abono: la de quien registra; si no tiene, la única abierta. */
+    public function cajaSugerida(User $user, ?int $sucursalId): ?Caja
+    {
+        if ($propia = $this->cajaAbierta($user, $sucursalId)) {
+            return $propia;
+        }
+        $abiertas = $this->cajasAbiertas($sucursalId)->limit(2)->get();
+
+        return $abiertas->count() === 1 ? $abiertas[0] : null;
+    }
+
+    /** Cajas abiertas para elegir en pantalla. */
+    public function opciones(User $user, ?int $sucursalId): Collection
+    {
+        $sugerida = $this->cajaSugerida($user, $sucursalId)?->id;
+
+        return $this->cajasAbiertas($sucursalId)->with('user:id,name')->get()
+            ->map(fn (Caja $c) => ['id' => $c->id, 'nombre' => $c->user?->name, 'sugerida' => $c->id === $sugerida]);
+    }
+
     /** @return array<int, float> saldo por id de fondo */
     public function saldos(array $fondoIds): array
     {
@@ -44,19 +75,21 @@ class CajaDineroService
             ->all();
     }
 
-    /** Efectivo que debe haber en la caja de ventas, con lo que entró y salió por movimientos y pagos a proveedores. */
+    /** Efectivo que debe haber en la caja de ventas, con lo que entró y salió por movimientos, abonos de clientes y pagos a proveedores. */
     public function resumenCaja(Caja $caja): array
     {
         $sumar = fn (string $columna) => round((float) MovimientoCaja::whereNull('cancelado_at')->where($columna, $caja->id)->sum('monto'), 2);
         $entradas = $sumar('destino_caja_id');
         $salidas  = $sumar('origen_caja_id');
+        $abonos   = round((float) Abono::where('caja_id', $caja->id)->sum('monto'), 2);
         $pagos    = round((float) PagoProveedor::where('caja_id', $caja->id)->sum('monto'), 2);
 
         return [
             'entradas_movimientos' => $entradas,
             'salidas_movimientos'  => $salidas,
+            'abonos_clientes'      => $abonos,
             'pagos_proveedores'    => $pagos,
-            'efectivo_esperado'    => round((float) $caja->fondo_inicial + (float) $caja->total_efectivo + $entradas - $salidas - $pagos, 2),
+            'efectivo_esperado'    => round((float) $caja->fondo_inicial + (float) $caja->total_efectivo + $entradas + $abonos - $salidas - $pagos, 2),
         ];
     }
 

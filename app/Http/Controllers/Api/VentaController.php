@@ -402,6 +402,9 @@ class VentaController extends Controller
             return response()->json(['message' => 'Esta venta ya tiene devoluciones. Devuelve las piezas que faltan en vez de cancelarla.'], 422);
         }
 
+        // Antes de tocar el CFDI: si ya la abonó, no se cancela.
+        $this->deudaPorQuitar($venta, $venta->cliente);
+
         // Venta facturada: primero se cancela el CFDI (motivo 03, la operación no se llevó a
         // cabo). Si el PAC/SAT no lo acepta, la venta NO se cancela, para no dejar un CFDI
         // vigente de una venta cancelada.
@@ -415,6 +418,9 @@ class VentaController extends Controller
         }
 
         $venta = DB::transaction(function () use ($venta, $request) {
+            // Bloqueada: dos clics no regresan dos veces las existencias ni la deuda.
+            $venta = Venta::lockForUpdate()->findOrFail($venta->id);
+            abort_if($venta->estado === 'cancelada', 422, 'La venta ya está cancelada');
             $venta->load(['items.producto', 'caja', 'cliente']);
 
             foreach ($venta->items as $item) {
@@ -424,6 +430,11 @@ class VentaController extends Controller
                         fn () => $pieza->increment('stock', Cantidad::num($item->cantidad * $porUnidad))
                     );
                 }
+            }
+
+            $deudor = $venta->cliente_id ? Cliente::lockForUpdate()->find($venta->cliente_id) : null;
+            if (($deuda = $this->deudaPorQuitar($venta, $deudor)) > 0) {
+                $deudor->decrement('saldo_credito', $deuda);
             }
 
             if ($venta->caja) {
@@ -692,6 +703,23 @@ class VentaController extends Controller
     }
 
     /** Suma (signo 1) o quita (-1) la venta de los totales del turno; la mixta, cada parte en su método. */
+    /**
+     * Lo que baja la deuda del cliente al cancelar una venta a crédito. Si ya la abonó, aunque sea en parte,
+     * hay dinero que regresarle y eso lo hace la devolución. Los abonos suelen ser al cliente y no a una venta:
+     * por eso también se compara con todo lo que debe.
+     */
+    private function deudaPorQuitar(Venta $venta, ?Cliente $cliente): float
+    {
+        $credito = round((float) $venta->pagos()->where('metodo', 'credito')->sum('monto'), 2);
+        if ($credito <= 0 || ! $venta->cliente_id) {
+            return 0;
+        }
+        abort_if($venta->abonos()->exists() || round((float) $cliente?->saldo_credito, 2) < $credito, 422,
+            'El cliente ya abonó a esta venta. Usa "Devolver productos": quita lo que falta por pagar y te dice cuánto regresarle.');
+
+        return $credito;
+    }
+
     private function actualizarCaja(Caja $caja, Venta $venta, int $signo): void
     {
         $partes = $venta->tipo_pago === 'mixto'

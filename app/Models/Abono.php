@@ -11,10 +11,10 @@ class Abono extends Model
     use HasFactory;
 
     protected $fillable = [
-        'empresa_id', 'sucursal_id', 'venta_id', 'cliente_id', 'monto', 'metodo_pago', 'referencia', 'notas',
+        'empresa_id', 'sucursal_id', 'venta_id', 'cliente_id', 'monto', 'metodo_pago', 'referencia', 'notas', 'caja_id', 'fuera_de_caja', 'user_id',
     ];
 
-    protected $casts = ['monto' => 'decimal:2'];
+    protected $casts = ['monto' => 'decimal:2', 'fuera_de_caja' => 'boolean'];
 
     protected static function booted(): void
     {
@@ -37,6 +37,12 @@ class Abono extends Model
     public function venta()
     {
         return $this->belongsTo(Venta::class);
+    }
+
+    /** Turno al que entró el efectivo. */
+    public function caja()
+    {
+        return $this->belongsTo(Caja::class);
     }
 
     public function cliente()
