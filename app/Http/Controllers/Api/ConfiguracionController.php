@@ -74,6 +74,7 @@ class ConfiguracionController extends Controller
         $config = $this->attachWhatsAppConfig($config);
         $config = $this->attachFacturacionEstado($config);
         $config['empresa']['logo_url'] = $this->logoUrl();
+        $config['impresion_servidor'] = (bool) config('app.impresion_servidor'); // calculado, no se guarda
 
         if (! $request->user()->can('gestionar configuracion')) {
             $publica = [];
@@ -170,6 +171,7 @@ class ConfiguracionController extends Controller
         $config = $this->attachWhatsAppConfig($config);
         $config = $this->attachFacturacionEstado($config);
         $config['empresa']['logo_url'] = $this->logoUrl();
+        $config['impresion_servidor'] = (bool) config('app.impresion_servidor'); // calculado, no se guarda
 
         return response()->json($config);
     }
@@ -377,6 +379,40 @@ class ConfiguracionController extends Controller
         return 'config/' . $this->empresaId();
     }
 
+    /** "Imprimir prueba" con la impresora que está en pantalla, aunque todavía no se guarde. */
+    public function pruebaImpresion(Request $request)
+    {
+        $data = $request->validate([
+            'datos'                      => ['required', 'string', 'max:2000000'],
+            'impresion'                  => ['required', 'array'],
+            'impresion.conexion_tipo'    => ['required', 'in:red,usb,windows'],
+            'impresion.impresora_ip'     => ['nullable', 'string', 'max:100'],
+            'impresion.impresora_puerto' => ['nullable', 'integer', 'between:1,65535'],
+            'impresion.dispositivo_usb'  => ['nullable', 'string', 'max:100'],
+            'impresion.impresora_nombre' => ['nullable', 'string', 'max:100'],
+        ]);
+
+        try {
+            \App\Support\ConectorImpresora::enviar($data['impresion'], $data['datos']);
+        } catch (\Exception $e) {
+            return response()->json(['message' => 'No se pudo imprimir: ' . $e->getMessage()], 422);
+        }
+
+        return response()->json(['message' => 'Prueba enviada']);
+    }
+
+    /**
+     * El logo como archivo de la API. La impresión por USB lo convierte a puntos en el navegador, y con
+     * la URL de /storage no puede leer la imagen: esa ruta no manda permisos CORS.
+     */
+    public function logo()
+    {
+        $archivo = $this->getLogoFilename();
+        abort_unless($archivo, 404);
+
+        return response()->file(Storage::disk('public')->path($this->logoDir() . '/' . $archivo));
+    }
+
     private function logoUrl(): ?string
     {
         $filename = $this->getLogoFilename();
@@ -446,16 +482,12 @@ class ConfiguracionController extends Controller
             ],
             'impresion' => [
                 'tipo_impresora'   => 'browser',
-                'conexion_tipo'    => 'red',
+                'conexion_tipo'    => 'webusb',
                 'impresora_ip'     => '',
                 'impresora_puerto' => '9100',
                 'impresora_nombre' => '',
                 'ancho_papel'      => '80',
-                'velocidad'        => 'auto',
                 'dispositivo_usb'  => '/dev/usb/lp0',
-                'imprimir_auto'    => true,
-                'mostrar_logo'     => false,
-                'pie_ticket'       => 'Gracias por su compra',
                 'copias'           => 1,
             ],
             'ticket' => [
@@ -474,7 +506,6 @@ class ConfiguracionController extends Controller
                 'mostrar_iva'             => true,
                 'mostrar_metodo_pago'     => true,
                 'mostrar_cambio'          => true,
-                'mostrar_qr'              => false,
                 'pie_ticket'              => 'Gracias por su compra',
             ],
             'notificaciones' => [

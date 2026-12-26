@@ -707,3 +707,14 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
   - `GET /api/reportes/horas`: ventas por día de la semana y hora del negocio. No resta devoluciones. Las capturadas después (`capturada_at`) cuentan en el día, no en la hora (`sin_hora`). `promedio` divide entre las veces que cayó ese día en el periodo, desde la primera venta y sin días futuros.
   - `GET /api/reportes/por-empleado`: por `ventas.user_id`; una devolución se resta a quien la registró.
   - `GET /api/reportes/proveedores`: por el proveedor PRINCIPAL actual, igual que Cortes.
+
+## Ticket de venta: un solo diseño (2026-12-25)
+- **Bug resuelto**: el ticket impreso no se parecía al configurado. Vista previa, navegador, USB y red tenían cada uno su propio diseño y varios ajustes no hacían nada.
+- El diseño vive solo en `ventas-frontend/src/utils/ticketLayout.js` (`lineasTicket()`): líneas ya cortadas al ancho (32 caracteres en 58 mm, 48 en 80 mm). La vista previa, el navegador y las térmicas pintan esas mismas líneas. **Un dato nuevo del ticket se agrega ahí**, y aparte en el PDF de WhatsApp (`resources/views/ticket/venta.blade.php`).
+- Con red, USB del servidor o Windows el frontend manda el ticket armado (`datos`, base64) a `POST /ventas/{id}/imprimir-termico`. `VentaController::imprimirTicketTermico()` queda solo para apps instaladas que no lo mandan.
+- **Imprimir desde el servidor queda apagado en producción** (`IMPRESION_SERVIDOR`, `config('app.impresion_servidor')`): la dirección la escribe cada negocio, y con ella se podía escribir en archivos del servidor o llegar a sus servicios internos. Todo pasa por `App\Support\ConectorImpresora`; no crear conectores en otro lado. En la nube se imprime con navegador o USB directo.
+- `GET /configuracion/logo` (solo sesión) entrega el logo como archivo: la URL de `/storage` no manda CORS y el USB necesita leer la imagen. `POST /configuracion/prueba-impresion` imprime la prueba.
+- Acentos en térmicas: tabla CP850 (`bytesTexto` en `escpos.js`), nunca `TextEncoder`. Aplica también a cortes y etiquetas.
+- Los importes por producto van antes de descuento para que sumen el Subtotal; con "Mostrar descuento" apagado van ya rebajados. Un pie borrado llega como `null` y sale vacío: no usar `??` con el texto de fábrica.
+- Se quitaron ajustes que no hacían nada: imprimir automáticamente (al cobrar ya se pregunta), velocidad, QR, y el logo y pie repetidos en Impresión.
+- Test: `tests/Feature/TicketVentaTest.php`.

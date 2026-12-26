@@ -327,10 +327,12 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
 
     // Configuración. Leerla es para todos (logo, tickets, puntos…); sin permiso llega recortada (`show`).
     Route::get('configuracion', [ConfiguracionController::class, 'show']);
+    Route::get('configuracion/logo', [ConfiguracionController::class, 'logo']); // para imprimirlo por USB
     Route::middleware('can:gestionar configuracion')->group(function () {
         Route::put('configuracion', [ConfiguracionController::class, 'update']);
         Route::patch('configuracion', [ConfiguracionController::class, 'update']);
         Route::post('configuracion/logo', [ConfiguracionController::class, 'uploadLogo']);
+        Route::post('configuracion/prueba-impresion', [ConfiguracionController::class, 'pruebaImpresion']);
         Route::delete('configuracion/logo', [ConfiguracionController::class, 'deleteLogo']);
         Route::post('configuracion/test-correo', [ConfiguracionController::class, 'testCorreo']);
     });

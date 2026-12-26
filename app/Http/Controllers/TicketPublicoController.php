@@ -20,10 +20,16 @@ class TicketPublicoController extends Controller
     {
         $venta = Venta::withoutGlobalScopes()
             ->where('ticket_token', $token)
-            ->with(['user', 'cliente', 'items', 'pagos'])
+            ->with(['user', 'cliente', 'items.producto', 'pagos'])
             ->firstOrFail();
 
-        [$config, $empresa, $ticket, $logoUrl, $documentos] = $this->resolveConfig($venta->empresa_id);
+        [$config, $empresa, , $logoUrl, $documentos] = $this->resolveConfig($venta->empresa_id);
+        // El diseño del ticket y el nombre comercial son de la SUCURSAL, no de la empresa.
+        $sucursal = $venta->sucursal_id
+            ? (\App\Models\ConfiguracionSucursal::where('sucursal_id', $venta->sucursal_id)->first()?->config ?? [])
+            : [];
+        $ticket = array_replace($config['ticket'] ?? [], $sucursal['ticket'] ?? []);
+        $config['nombre_comercial'] = ($sucursal['nombre_comercial'] ?? null) ?: ($config['nombre_comercial'] ?? null) ?: null;
 
         return $this->pdf('ticket.venta', compact('venta', 'empresa', 'ticket', 'logoUrl', 'config', 'documentos'),
             'ticket-' . $venta->folio);

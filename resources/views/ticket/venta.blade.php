@@ -65,6 +65,14 @@
   .footer .sub    { font-size: 10px; color: #94a3b8; }
 </style>
 </head>
+@php
+  // Mismos ajustes que el ticket impreso (Configuración → Diseño de Ticket).
+  $ticket ??= [];
+  $ver = fn (string $campo, bool $defecto = true) => (bool) ($ticket[$campo] ?? $defecto);
+  $pie = array_key_exists('pie_ticket', $ticket) ? $ticket['pie_ticket'] : 'Gracias por su compra'; // borrado = sin pie
+  $esDevolucion = (bool) $venta->devolucion_de_id;
+  $estado = $venta->estado === 'cancelada' ? 'Cancelada' : ($esDevolucion ? 'Devolución' : ($venta->tipo_pago === 'credito' ? 'A crédito' : 'Pagada'));
+@endphp
 <body>
 <div class="page">
 
@@ -75,22 +83,26 @@
     @endif
     <div class="brand">Ticket de compra</div>
     <div class="company">{{ $config['nombre_comercial'] ?? $empresa['nombre'] ?? 'Mi Negocio' }}</div>
-    @if(!empty($empresa['direccion']))<div class="address">{{ $empresa['direccion'] }}</div>@endif
-    @if(!empty($empresa['telefono']))<div class="address">Tel: {{ $empresa['telefono'] }}</div>@endif
+    @if($ver('mostrar_datos_negocio'))
+      @if(!empty($empresa['rfc']))<div class="address">RFC: {{ $empresa['rfc'] }}</div>@endif
+      @if(!empty($empresa['direccion']))<div class="address">{{ $empresa['direccion'] }}</div>@endif
+      @if(!empty($empresa['telefono']))<div class="address">Tel: {{ $empresa['telefono'] }}</div>@endif
+    @endif
+    @if(!empty($ticket['encabezado']))<div class="address" style="margin-top:6px">{{ $ticket['encabezado'] }}</div>@endif
   </div>
 
   {{-- HERO --}}
   <div class="hero">
     <div class="hero-left">
-      <div class="folio">{{ $venta->folio }}</div>
+      @if($ver('mostrar_folio'))<div class="folio">{{ $venta->folio }}</div>@endif
       <div style="margin-top:6px">
         <span class="badge {{ $venta->estado === 'cancelada' ? 'badge-red' : 'badge-green' }}">
-          {{ $venta->estado === 'cancelada' ? '✕ Cancelada' : '✓ Pagada' }}
+          {{ $estado }}
         </span>
       </div>
     </div>
     <div class="hero-right">
-      <div class="total-label">Total pagado</div>
+      <div class="total-label">{{ $esDevolucion ? 'Total devuelto' : ($estado === 'Pagada' ? 'Total pagado' : 'Total') }}</div>
       <div class="total-big">${{ number_format((float)$venta->total, 2) }}</div>
     </div>
   </div>
@@ -98,14 +110,16 @@
   {{-- META --}}
   <div class="meta-grid">
     <div class="meta-cell">
-      <div class="meta-row">Fecha: <strong>{{ $venta->created_at->setTimezone('America/Mexico_City')->format($venta->capturada_at ? 'd/m/Y' : 'd/m/Y H:i') }}</strong></div>
-      @if($venta->user)<div class="meta-row">Cajero: <strong>{{ $venta->user->name }}</strong></div>@endif
+      @if($ver('mostrar_fecha'))<div class="meta-row">Fecha: <strong>{{ $venta->created_at->setTimezone('America/Mexico_City')->format($venta->capturada_at ? 'd/m/Y' : 'd/m/Y H:i') }}</strong></div>@endif
+      @if($venta->user && $ver('mostrar_cajero'))<div class="meta-row">Cajero: <strong>{{ $venta->user->name }}</strong></div>@endif
     </div>
     <div class="meta-cell">
       @if($venta->cliente)<div class="meta-row">Cliente: <strong>{{ $venta->cliente->nombre }}</strong></div>@endif
+      @if($ver('mostrar_metodo_pago'))
       <div class="meta-row">Pago:
         <strong>{{ match($venta->tipo_pago) { 'efectivo'=>'Efectivo','tarjeta'=>'Tarjeta','credito'=>'Crédito','mixto'=>$venta->pagos->map(fn ($p) => ucfirst($p->metodo).' $'.number_format($p->monto, 2))->implode(' + '),default=>ucfirst($venta->tipo_pago)} }}</strong>
       </div>
+      @endif
     </div>
   </div>
 
@@ -116,7 +130,7 @@
       <thead>
         <tr>
           <th>Descripción</th>
-          <th class="right">Importe</th>
+          <th class="right">{{ $ver('mostrar_subtotal_linea') ? 'Importe' : '' }}</th>
         </tr>
       </thead>
       <tbody>
@@ -124,11 +138,12 @@
         <tr>
           <td>
             {{ $item->nombre_producto }}<br>
-            <span class="qty">{{ (int)$item->cantidad }} × ${{ number_format((float)$item->precio_unitario,2) }}</span>
+            @if($ver('mostrar_sku', false) && $item->producto?->codigo_barras)<span class="qty">{{ $item->producto->codigo_barras }}</span><br>@endif
+            <span class="qty">{{ $ver('mostrar_cantidad') ? (int)$item->cantidad.($ver('mostrar_precio_unitario') ? ' × ' : ' pza') : '' }}{{ $ver('mostrar_precio_unitario') ? '$'.number_format((float)$item->precio_unitario,2) : '' }}</span>
             @foreach($item->contenidoKit() as $pieza)<br><span class="qty">&nbsp;&nbsp;{{ $pieza }}</span>@endforeach
-            @if($item->promocion && (float)$item->descuento > 0)<br><span class="qty">{{ $item->promocion }}: −${{ number_format((float)$item->descuento,2) }}</span>@endif
+            @if($ver('mostrar_descuento') && (float)$item->descuento > 0)<br><span class="qty">{{ $item->promocion ?: 'Descuento' }}: −${{ number_format((float)$item->descuento,2) }}</span>@endif
           </td>
-          <td class="right">${{ number_format((float)$item->subtotal,2) }}</td>
+          <td class="right">{{ $ver('mostrar_subtotal_linea') ? '$'.number_format((float)$item->subtotal + ($ver('mostrar_descuento') ? (float)$item->descuento : 0),2) : '' }}</td>
         </tr>
         @endforeach
       </tbody>
@@ -137,20 +152,20 @@
 
   {{-- TOTALS --}}
   <div class="totals" style="margin-top:14px">
-    @if((float)$venta->descuento > 0)
+    @if((float)$venta->descuento > 0 && $ver('mostrar_descuento'))
       <div class="trow"><span class="trow-label">Subtotal</span><span class="trow-val">${{ number_format((float)$venta->total + (float)$venta->descuento - (float)$venta->impuesto,2) }}</span></div>
       <div class="trow"><span class="trow-label">Descuento</span><span class="trow-val" style="color:#dc2626">-${{ number_format((float)$venta->descuento,2) }}</span></div>
     @endif
-    @if((float)$venta->impuesto > 0)
-      <div class="trow"><span class="trow-label">Impuesto</span><span class="trow-val">${{ number_format((float)$venta->impuesto,2) }}</span></div>
+    @if((float)$venta->impuesto > 0 && $ver('mostrar_iva'))
+      <div class="trow"><span class="trow-label">IVA</span><span class="trow-val">${{ number_format((float)$venta->impuesto,2) }}</span></div>
     @endif
     <div class="trow grand"><span class="trow-label">Total</span><span class="trow-val">${{ number_format((float)$venta->total,2) }}</span></div>
   </div>
 
   {{-- FOOTER --}}
   <div class="footer">
-    <div class="thanks">¡Gracias por tu compra!</div>
-    <div class="sub">Conserva este comprobante · {{ $venta->created_at->setTimezone('America/Mexico_City')->format($venta->capturada_at ? 'd/m/Y' : 'd/m/Y H:i') }}</div>
+    @if($pie)<div class="thanks">{{ $pie }}</div>@endif
+    <div class="sub">Conserva este comprobante</div>
     @if(!empty($documentos['pie_pagina']))<div class="sub" style="margin-top:6px">{{ $documentos['pie_pagina'] }}</div>@endif
   </div>
 

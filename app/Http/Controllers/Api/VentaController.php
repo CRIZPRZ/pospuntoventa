@@ -538,13 +538,19 @@ class VentaController extends Controller
             'ancho_papel' => ['nullable', 'string'],
             'mostrar_logo' => ['nullable', 'boolean'],
             'copias' => ['nullable', 'integer', 'min:1'],
+            'datos' => ['nullable', 'string', 'max:2000000'], // ticket ya armado por el frontend
         ]);
 
         $configuracion = $this->getConfiguracion();
         $venta->load(['user', 'cliente', 'items.producto', 'pagos']);
 
         try {
-            $this->imprimirTicketTermico($venta, $configuracion, $config);
+            if (! empty($config['datos'])) {
+                \App\Support\ConectorImpresora::enviar($configuracion['impresion'] ?? [], $config['datos']);
+            } else {
+                // Apps instaladas de versiones anteriores: no mandan el ticket armado.
+                $this->imprimirTicketTermico($venta, $configuracion, $config);
+            }
             return response()->json(['message' => 'Ticket impreso correctamente']);
         } catch (\Exception $e) {
             return response()->json(['message' => 'Error al imprimir: ' . $e->getMessage()], 500);
@@ -562,19 +568,11 @@ class VentaController extends Controller
         $impresion = $configuracion['impresion'] ?? [];
         $ticket = $configuracion['ticket'] ?? [];
 
-        $connector = $this->getConnector($impresion);
+        $connector = \App\Support\ConectorImpresora::abrir($impresion);
         $printer = new \Mike42\Escpos\Printer($connector);
 
-        $ancho = (int) ($requestConfig['ancho_papel'] ?? $impresion['ancho_papel'] ?? 80);
-
-        // Logo
-        if (($ticket['mostrar_logo'] ?? false) && ($requestConfig['mostrar_logo'] ?? false)) {
-            $logoPath = $this->getLogoPath();
-            if ($logoPath) {
-                $logo = \Mike42\Escpos\EscposImage::load($logoPath, false);
-                $printer->graphics($logo);
-            }
-        }
+        // Caracteres por renglón, no milímetros.
+        $ancho = (int) ($requestConfig['ancho_papel'] ?? $impresion['ancho_papel'] ?? 80) <= 58 ? 32 : 48;
 
         // Encabezado
         $printer->setJustification(\Mike42\Escpos\Printer::JUSTIFY_CENTER);
@@ -588,6 +586,7 @@ class VentaController extends Controller
             if (!empty($empresa['direccion'])) $printer->text($empresa['direccion'] . "\n");
             if (!empty($empresa['telefono'])) $printer->text("Tel: {$empresa['telefono']}\n");
         }
+        if (!empty($ticket['encabezado'])) $printer->text($ticket['encabezado'] . "\n");
 
         $printer->text(str_repeat('-', $ancho) . "\n");
 
@@ -600,7 +599,7 @@ class VentaController extends Controller
             $printer->text("Folio: {$venta->folio}\n");
         }
         if ($ticket['mostrar_fecha'] ?? true) {
-            $printer->text("Fecha: " . $venta->created_at->format('d/m/Y H:i:s') . "\n");
+            $printer->text("Fecha: " . $venta->created_at->copy()->setTimezone(\App\Support\Fechas::tz())->format($venta->capturada_at ? 'd/m/Y' : 'd/m/Y H:i') . "\n");
         }
         if ($ticket['mostrar_cajero'] ?? true) {
             $printer->text("Cajero: " . ($venta->user->name ?? 'N/A') . "\n");
@@ -639,7 +638,7 @@ class VentaController extends Controller
         if (($ticket['mostrar_descuento'] ?? true) && $venta->descuento > 0) {
             $printer->text("Descuento: $" . number_format($venta->descuento, 2) . "\n");
         }
-        if ($ticket['mostrar_iva'] ?? true && $venta->impuesto > 0) {
+        if (($ticket['mostrar_iva'] ?? true) && $venta->impuesto > 0) {
             $printer->text("IVA: $" . number_format($venta->impuesto, 2) . "\n");
         }
         $printer->text("TOTAL: $" . number_format($venta->total, 2) . "\n");
@@ -648,7 +647,7 @@ class VentaController extends Controller
         if ($ticket['mostrar_metodo_pago'] ?? true) {
             foreach ($venta->pagos as $pago) {
                 $printer->text("Pago ({$pago->metodo}): $" . number_format($pago->monto, 2) . "\n");
-                if ($ticket['mostrar_cambio'] ?? true && $pago->cambio > 0) {
+                if (($ticket['mostrar_cambio'] ?? true) && $pago->cambio > 0) {
                     $printer->text("Cambio: $" . number_format($pago->cambio, 2) . "\n");
                 }
             }
@@ -661,37 +660,10 @@ class VentaController extends Controller
 
         $printer->text(str_repeat('-', $ancho) . "\n");
         $printer->setJustification(\Mike42\Escpos\Printer::JUSTIFY_CENTER);
-        $printer->text($ticket['pie_ticket'] ?? ($impresion['pie_ticket'] ?? 'Gracias por su compra') . "\n");
+        $printer->text((array_key_exists('pie_ticket', $ticket) ? $ticket['pie_ticket'] : 'Gracias por su compra') . "\n");
 
         $printer->cut();
         $printer->close();
-    }
-
-    private function getConnector(array $impresion): \Mike42\Escpos\PrintConnectors\PrintConnector
-    {
-        $conexion = $impresion['conexion_tipo'] ?? 'red';
-        $ip = $impresion['impresora_ip'] ?? '192.168.1.100';
-        $puerto = $impresion['impresora_puerto'] ?? '9100';
-        $nombre = $impresion['impresora_nombre'] ?? 'Impresora';
-        $dispositivo = $impresion['dispositivo_usb'] ?? '/dev/usb/lp0';
-
-        return match ($conexion) {
-            'red' => new \Mike42\Escpos\PrintConnectors\NetworkPrintConnector($ip, (int) $puerto),
-            'usb' => new \Mike42\Escpos\PrintConnectors\FilePrintConnector($dispositivo),
-            'windows' => new \Mike42\Escpos\PrintConnectors\WindowsPrintConnector($nombre),
-            default => new \Mike42\Escpos\PrintConnectors\NetworkPrintConnector($ip, (int) $puerto),
-        };
-    }
-
-    private function getLogoPath(): ?string
-    {
-        $files = \Illuminate\Support\Facades\Storage::disk('public')->files('config');
-        foreach ($files as $file) {
-            if (str_starts_with(basename($file), 'logo_')) {
-                return storage_path('app/public/' . $file);
-            }
-        }
-        return null;
     }
 
     /** Suma (signo 1) o quita (-1) la venta de los totales del turno; la mixta, cada parte en su método. */

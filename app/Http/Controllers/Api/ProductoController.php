@@ -455,26 +455,13 @@ class ProductoController extends Controller
         ]);
 
         $cantidad = (int) ($request->input('cantidad', 1));
-        $configuracion = \Illuminate\Support\Facades\Cache::get('ventas_configuracion', []);
-        $impresion = $configuracion['impresion'] ?? [];
+        $impresion = (new ConfiguracionController())->mergedConfig()['impresion'] ?? [];
 
         $barcode = $producto->codigo_barras ?: 'PROD-' . str_pad($producto->id, 6, '0', STR_PAD_LEFT);
         $precio = number_format($producto->precio ?? 0, 2);
 
         try {
-            $conexion = $impresion['conexion_tipo'] ?? 'red';
-            $ip = $impresion['impresora_ip'] ?? '192.168.1.100';
-            $puerto = (int) ($impresion['impresora_puerto'] ?? 9100);
-            $dispositivo = $impresion['dispositivo_usb'] ?? '/dev/usb/lp0';
-            $nombre = $impresion['impresora_nombre'] ?? 'Impresora';
-
-            $connector = match ($conexion) {
-                'red' => new \Mike42\Escpos\PrintConnectors\NetworkPrintConnector($ip, $puerto),
-                'usb' => new \Mike42\Escpos\PrintConnectors\FilePrintConnector($dispositivo),
-                'windows' => new \Mike42\Escpos\PrintConnectors\WindowsPrintConnector($nombre),
-                default => new \Mike42\Escpos\PrintConnectors\NetworkPrintConnector($ip, $puerto),
-            };
-
+            $connector = \App\Support\ConectorImpresora::abrir($impresion);
             $printer = new \Mike42\Escpos\Printer($connector);
 
             for ($i = 0; $i < $cantidad; $i++) {

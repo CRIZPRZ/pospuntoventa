@@ -61,6 +61,10 @@ return [
     */
     'frontend_url' => rtrim(env('FRONTEND_URL', 'http://localhost:5173'), '/'),
 
+    // Imprimir desde el servidor (App\Support\ConectorImpresora). Solo para instalaciones en la misma red
+    // que la impresora; en un servidor compartido por varios negocios debe quedar apagado.
+    'impresion_servidor' => (bool) env('IMPRESION_SERVIDOR', env('APP_ENV', 'production') !== 'production'),
+
     /*
     |--------------------------------------------------------------------------
     | Application Timezone
