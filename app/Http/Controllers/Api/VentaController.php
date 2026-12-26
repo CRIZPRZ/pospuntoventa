@@ -106,7 +106,14 @@ class VentaController extends Controller
             // Venta de un día anterior (libreta): no usa caja y queda en su día.
             'fecha_venta' => ['nullable', 'date_format:Y-m-d'],
             'descontar_stock' => ['nullable', 'boolean'],
+            // La misma en cada reintento del mismo cobro (ver `ventaRepetida`).
+            'clave' => ['nullable', 'string', 'max:64'],
         ]);
+
+        // Antes de validar caja o existencias: ya se cobró, aunque la respuesta no haya llegado al POS.
+        if ($repetida = $this->ventaRepetida($data['clave'] ?? null)) {
+            return $repetida;
+        }
 
         $fechaVenta = $data['fecha_venta'] ?? null;
         $descontarStock = true;
@@ -136,185 +143,192 @@ class VentaController extends Controller
             return response()->json(['message' => 'Debes abrir caja antes de vender'], 422);
         }
 
-        $venta = DB::transaction(function () use ($request, $data, $caja, $fechaVenta, $descontarStock) {
-            $promociones = Promocion::whereIn('id', array_filter(array_column($data['items'], 'promocion_id')))->pluck('nombre', 'id');
-            $items = collect($data['items'])->map(function ($item) use ($descontarStock, $promociones) {
-                if (empty($item['producto_id'])) {
-                    $cantidad = (int) $item['cantidad'];
-                    abort_if($cantidad != $item['cantidad'], 422, 'En una venta libre la cantidad debe ser un número entero.');
-                    $nombre = trim((string) ($item['nombre'] ?? ''));
-                    if ($nombre === '' || !isset($item['precio_unitario'])) {
-                        abort(422, 'La venta libre necesita nombre y precio.');
+        try {
+            $venta = DB::transaction(function () use ($request, $data, $caja, $fechaVenta, $descontarStock) {
+                $promociones = Promocion::whereIn('id', array_filter(array_column($data['items'], 'promocion_id')))->pluck('nombre', 'id');
+                $items = collect($data['items'])->map(function ($item) use ($descontarStock, $promociones) {
+                    if (empty($item['producto_id'])) {
+                        $cantidad = (int) $item['cantidad'];
+                        abort_if($cantidad != $item['cantidad'], 422, 'En una venta libre la cantidad debe ser un número entero.');
+                        $nombre = trim((string) ($item['nombre'] ?? ''));
+                        if ($nombre === '' || !isset($item['precio_unitario'])) {
+                            abort(422, 'La venta libre necesita nombre y precio.');
+                        }
+                        $precio = (float) $item['precio_unitario'];
+                        $descuento = (float) ($item['descuento'] ?? 0);
+
+                        return ['producto' => null, 'nombre' => $nombre, 'costo' => (float) ($item['costo_unitario'] ?? 0),
+                            'cantidad' => $cantidad, 'precio' => $precio, 'descuento' => $descuento,
+                            'subtotal' => max(0, ($precio * $cantidad) - $descuento)];
                     }
-                    $precio = (float) $item['precio_unitario'];
+
+                    $producto = Producto::lockForUpdate()->findOrFail($item['producto_id']);
+                    $cantidad = Cantidad::exigir($producto, $item['cantidad'], 5);
+
+                    // Lo que sale del inventario: el producto, o las piezas si es un kit.
+                    $componentes = null;
+                    $costo = (float) ($producto->precio_compra ?? 0);
+                    $piezas = [[$producto, $cantidad, $costo]];
+                    if ($producto->es_kit) {
+                        $partes = $producto->piezasKit()->lockForUpdate()->get();
+                        abort_if($partes->isEmpty() || $partes->contains(fn ($p) => $p->trashed()), 422, "Al kit {$producto->nombre} le falta un producto. Edítalo antes de venderlo.");
+                        $piezas = $partes->map(fn ($p) => [$p, $p->pivot->cantidad * $cantidad, (float) $p->precio_compra])->all();
+                        $componentes = $partes->map(fn ($p) => ['producto_id' => $p->id, 'nombre' => $p->nombre, 'cantidad' => (int) $p->pivot->cantidad, 'costo' => (float) $p->precio_compra])->values()->all();
+                        $costo = round(array_sum(array_map(fn ($c) => $c['cantidad'] * $c['costo'], $componentes)), 2);
+                    }
+                    $piezas = array_filter($piezas, fn ($x) => $x[0]->control_stock);
+
+                    $precio = (float) ($item['precio_unitario'] ?? $producto->precio);
                     $descuento = (float) ($item['descuento'] ?? 0);
+                    $subtotal = max(0, round($precio * $cantidad - $descuento, 2));
 
-                    return ['producto' => null, 'nombre' => $nombre, 'costo' => (float) ($item['costo_unitario'] ?? 0),
-                        'cantidad' => $cantidad, 'precio' => $precio, 'descuento' => $descuento,
-                        'subtotal' => max(0, ($precio * $cantidad) - $descuento)];
+                    return ['producto' => $producto, 'nombre' => $producto->nombre, 'costo' => $costo, 'piezas' => $piezas, 'componentes' => $componentes,
+                        'promocion_id' => isset($promociones[$item['promocion_id'] ?? 0]) ? $item['promocion_id'] : null,
+                        'promocion' => $promociones[$item['promocion_id'] ?? 0] ?? null]
+                        + compact('cantidad', 'precio', 'descuento', 'subtotal');
+                });
+
+                // Se suma lo que pide toda la venta: el mismo producto puede ir suelto y dentro de un kit.
+                if ($descontarStock) {
+                    foreach ($items->flatMap(fn ($i) => $i['piezas'] ?? [])->groupBy(fn ($x) => $x[0]->id) as $grupo) {
+                        $p = $grupo[0][0];
+                        abort_if($p->stock < Cantidad::num($grupo->sum(1)), 422, "Stock insuficiente para {$p->nombre}");
+                    }
                 }
 
-                $producto = Producto::lockForUpdate()->findOrFail($item['producto_id']);
-                $cantidad = Cantidad::exigir($producto, $item['cantidad'], 5);
+                $subtotal = $items->sum('subtotal');
+                $descuento = (float) ($data['descuento'] ?? 0);
+                $impuesto = (float) ($data['impuesto'] ?? 0);
+                $total = (float) ($data['total'] ?? max(0, $subtotal - $descuento + $impuesto));
 
-                // Lo que sale del inventario: el producto, o las piezas si es un kit.
-                $componentes = null;
-                $costo = (float) ($producto->precio_compra ?? 0);
-                $piezas = [[$producto, $cantidad, $costo]];
-                if ($producto->es_kit) {
-                    $partes = $producto->piezasKit()->lockForUpdate()->get();
-                    abort_if($partes->isEmpty() || $partes->contains(fn ($p) => $p->trashed()), 422, "Al kit {$producto->nombre} le falta un producto. Edítalo antes de venderlo.");
-                    $piezas = $partes->map(fn ($p) => [$p, $p->pivot->cantidad * $cantidad, (float) $p->precio_compra])->all();
-                    $componentes = $partes->map(fn ($p) => ['producto_id' => $p->id, 'nombre' => $p->nombre, 'cantidad' => (int) $p->pivot->cantidad, 'costo' => (float) $p->precio_compra])->values()->all();
-                    $costo = round(array_sum(array_map(fn ($c) => $c['cantidad'] * $c['costo'], $componentes)), 2);
-                }
-                $piezas = array_filter($piezas, fn ($x) => $x[0]->control_stock);
-
-                $precio = (float) ($item['precio_unitario'] ?? $producto->precio);
-                $descuento = (float) ($item['descuento'] ?? 0);
-                $subtotal = max(0, round($precio * $cantidad - $descuento, 2));
-
-                return ['producto' => $producto, 'nombre' => $producto->nombre, 'costo' => $costo, 'piezas' => $piezas, 'componentes' => $componentes,
-                    'promocion_id' => isset($promociones[$item['promocion_id'] ?? 0]) ? $item['promocion_id'] : null,
-                    'promocion' => $promociones[$item['promocion_id'] ?? 0] ?? null]
-                    + compact('cantidad', 'precio', 'descuento', 'subtotal');
-            });
-
-            // Se suma lo que pide toda la venta: el mismo producto puede ir suelto y dentro de un kit.
-            if ($descontarStock) {
-                foreach ($items->flatMap(fn ($i) => $i['piezas'] ?? [])->groupBy(fn ($x) => $x[0]->id) as $grupo) {
-                    $p = $grupo[0][0];
-                    abort_if($p->stock < Cantidad::num($grupo->sum(1)), 422, "Stock insuficiente para {$p->nombre}");
-                }
-            }
-
-            $subtotal = $items->sum('subtotal');
-            $descuento = (float) ($data['descuento'] ?? 0);
-            $impuesto = (float) ($data['impuesto'] ?? 0);
-            $total = (float) ($data['total'] ?? max(0, $subtotal - $descuento + $impuesto));
-
-            $cliente = null;
-            if ($data['cliente_id'] ?? null) {
-                $cliente = Cliente::lockForUpdate()->findOrFail($data['cliente_id']);
-            }
-
-            $loyalty = app(LoyaltyService::class);
-            $loyaltyConfig = $loyalty->config((int) app('tenant_id'));
-
-            $puntosCanjeados = (int) ($data['puntos_canjeados'] ?? 0);
-            $descuentoPuntos = 0.0;
-            if ($puntosCanjeados > 0) {
-                if (!$cliente) {
-                    abort(422, 'Selecciona un cliente para canjear puntos.');
+                $cliente = null;
+                if ($data['cliente_id'] ?? null) {
+                    $cliente = Cliente::lockForUpdate()->findOrFail($data['cliente_id']);
                 }
 
-                // Con canje, el total lo calcula el servidor desde las partidas: versiones
-                // anteriores del POS (app desktop, ventas offline en cola) mandaban `total`
-                // y `descuento` ya con los puntos restados y se descontaban dos veces.
-                $baseSinPuntos   = max(0, round($subtotal + $impuesto, 2));
-                $descuento       = round((float) $items->sum('descuento'), 2);
-                $descuentoPuntos = min($baseSinPuntos, $loyalty->calcularDescuentoPuntos($loyaltyConfig, $cliente, $puntosCanjeados));
-                $total           = max(0, round($baseSinPuntos - $descuentoPuntos, 2));
-            }
+                $loyalty = app(LoyaltyService::class);
+                $loyaltyConfig = $loyalty->config((int) app('tenant_id'));
 
-            if ($data['tipo_pago'] === 'credito' && $cliente) {
-                $disponible = (float) $cliente->limite_credito - (float) $cliente->saldo_credito;
-                if ($total > $disponible) {
-                    abort(422, "Crédito insuficiente. Disponible: $" . number_format($disponible, 2) . ", Requerido: $" . number_format($total, 2));
-                }
-            }
-
-            $venta = new Venta([
-                'user_id'     => $request->user()->id,
-                'caja_id'     => $caja?->id,
-                'sucursal_id' => $this->sucursalId(),
-                'cliente_id'  => $data['cliente_id'] ?? null,
-                'subtotal'    => $subtotal,
-                'descuento'   => $descuento + $descuentoPuntos,
-                'impuesto'    => $impuesto,
-                'total'       => $total,
-                'tipo_pago'   => $data['tipo_pago'],
-                'estado'      => 'completada',
-                'notas'       => $data['notas'] ?? null,
-                'capturada_at'     => $fechaVenta ? now() : null,
-                'stock_descontado' => $descontarStock,
-            ]);
-            if ($fechaVenta) {
-                // Mediodía del negocio: no se sabe la hora y así cae en su día en reportes y cortes.
-                $venta->created_at = Fechas::inicioDia($fechaVenta)->addHours(12);
-            }
-            $venta->save();
-
-            foreach ($items as $item) {
-                $venta->items()->create([
-                    'producto_id' => $item['producto']?->id,
-                    'nombre_producto' => $item['nombre'],
-                    'precio_unitario' => $item['precio'],
-                    'costo_unitario' => $item['costo'],
-                    'cantidad' => $item['cantidad'],
-                    'unidad' => Cantidad::esGranel($item['producto']?->unidad) ? $item['producto']->unidad : null,
-                    'descuento' => $item['descuento'],
-                    'subtotal' => $item['subtotal'],
-                    'promocion_id' => $item['promocion_id'] ?? null,
-                    'promocion' => $item['promocion'] ?? null,
-                    'componentes' => $item['componentes'] ?? null,
-                ]);
-
-                $nota = implode(' · ', array_filter([
-                    empty($item['componentes']) ? null : "En el kit {$item['nombre']}",
-                    $fechaVenta ? 'Venta del ' . date('d/m/Y', strtotime($fechaVenta)) . ' capturada después' : null,
-                ])) ?: null;
-                foreach ($descontarStock ? ($item['piezas'] ?? []) : [] as [$pieza, $salen, $costoPieza]) {
-                    InventarioService::con(
-                        ['tipo' => 'venta', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $costoPieza, 'nota' => $nota],
-                        fn () => $pieza->decrement('stock', Cantidad::num($salen))
-                    );
-                }
-            }
-
-            if ($data['tipo_pago'] === 'mixto') {
-                $data['pagos'] = $this->pagosMixtos($data['pagos'] ?? [], $total);
-            }
-
-            $pagos = $data['pagos'] ?? [[
-                'metodo' => $data['tipo_pago'],
-                'monto' => $total,
-                'cambio' => 0,
-            ]];
-
-            foreach ($pagos as $pago) {
-                $venta->pagos()->create([
-                    'metodo' => $pago['metodo'],
-                    'monto' => $pago['monto'],
-                    'cambio' => $pago['cambio'] ?? 0,
-                    'referencia' => $pago['referencia'] ?? null,
-                ]);
-            }
-
-            if ($data['tipo_pago'] === 'credito' && $cliente) {
-                $cliente->increment('saldo_credito', $total);
-            }
-
-            $puntosGanados = 0;
-            if ($cliente) {
+                $puntosCanjeados = (int) ($data['puntos_canjeados'] ?? 0);
+                $descuentoPuntos = 0.0;
                 if ($puntosCanjeados > 0) {
-                    $loyalty->aplicarCanje($cliente, $venta, $puntosCanjeados, $descuentoPuntos, $this->sucursalId(), $request->user()->id);
+                    if (!$cliente) {
+                        abort(422, 'Selecciona un cliente para canjear puntos.');
+                    }
+
+                    // Con canje, el total lo calcula el servidor desde las partidas: versiones
+                    // anteriores del POS (app desktop, ventas offline en cola) mandaban `total`
+                    // y `descuento` ya con los puntos restados y se descontaban dos veces.
+                    $baseSinPuntos   = max(0, round($subtotal + $impuesto, 2));
+                    $descuento       = round((float) $items->sum('descuento'), 2);
+                    $descuentoPuntos = min($baseSinPuntos, $loyalty->calcularDescuentoPuntos($loyaltyConfig, $cliente, $puntosCanjeados));
+                    $total           = max(0, round($baseSinPuntos - $descuentoPuntos, 2));
                 }
 
-                $puntosGanados = $loyalty->calcularPuntosGanados($loyaltyConfig, $total, $items);
-                if ($puntosGanados > 0) {
-                    $loyalty->registrarGanados($loyaltyConfig, $cliente, $venta, $puntosGanados, $this->sucursalId(), $request->user()->id);
+                if ($data['tipo_pago'] === 'credito' && $cliente) {
+                    $disponible = (float) $cliente->limite_credito - (float) $cliente->saldo_credito;
+                    if ($total > $disponible) {
+                        abort(422, "Crédito insuficiente. Disponible: $" . number_format($disponible, 2) . ", Requerido: $" . number_format($total, 2));
+                    }
                 }
-            }
 
-            $venta->update(['puntos_ganados' => $puntosGanados, 'puntos_canjeados' => $puntosCanjeados]);
+                $venta = new Venta([
+                    'user_id'     => $request->user()->id,
+                    'caja_id'     => $caja?->id,
+                    'sucursal_id' => $this->sucursalId(),
+                    'cliente_id'  => $data['cliente_id'] ?? null,
+                    'subtotal'    => $subtotal,
+                    'descuento'   => $descuento + $descuentoPuntos,
+                    'impuesto'    => $impuesto,
+                    'total'       => $total,
+                    'tipo_pago'   => $data['tipo_pago'],
+                    'estado'      => 'completada',
+                    'notas'       => $data['notas'] ?? null,
+                    'capturada_at'     => $fechaVenta ? now() : null,
+                    'stock_descontado' => $descontarStock,
+                    'clave_local' => $data['clave'] ?? null,
+                ]);
+                if ($fechaVenta) {
+                    // Mediodía del negocio: no se sabe la hora y así cae en su día en reportes y cortes.
+                    $venta->created_at = Fechas::inicioDia($fechaVenta)->addHours(12);
+                }
+                $venta->save();
 
-            if ($caja) {
-                $this->actualizarCaja($caja, $venta, 1);
-            }
+                foreach ($items as $item) {
+                    $venta->items()->create([
+                        'producto_id' => $item['producto']?->id,
+                        'nombre_producto' => $item['nombre'],
+                        'precio_unitario' => $item['precio'],
+                        'costo_unitario' => $item['costo'],
+                        'cantidad' => $item['cantidad'],
+                        'unidad' => Cantidad::esGranel($item['producto']?->unidad) ? $item['producto']->unidad : null,
+                        'descuento' => $item['descuento'],
+                        'subtotal' => $item['subtotal'],
+                        'promocion_id' => $item['promocion_id'] ?? null,
+                        'promocion' => $item['promocion'] ?? null,
+                        'componentes' => $item['componentes'] ?? null,
+                    ]);
 
-            return $venta->load(['user', 'cliente', 'items.producto', 'pagos']);
-        });
+                    $nota = implode(' · ', array_filter([
+                        empty($item['componentes']) ? null : "En el kit {$item['nombre']}",
+                        $fechaVenta ? 'Venta del ' . date('d/m/Y', strtotime($fechaVenta)) . ' capturada después' : null,
+                    ])) ?: null;
+                    foreach ($descontarStock ? ($item['piezas'] ?? []) : [] as [$pieza, $salen, $costoPieza]) {
+                        InventarioService::con(
+                            ['tipo' => 'venta', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $costoPieza, 'nota' => $nota],
+                            fn () => $pieza->decrement('stock', Cantidad::num($salen))
+                        );
+                    }
+                }
+
+                if ($data['tipo_pago'] === 'mixto') {
+                    $data['pagos'] = $this->pagosMixtos($data['pagos'] ?? [], $total);
+                }
+
+                $pagos = $data['pagos'] ?? [[
+                    'metodo' => $data['tipo_pago'],
+                    'monto' => $total,
+                    'cambio' => 0,
+                ]];
+
+                foreach ($pagos as $pago) {
+                    $venta->pagos()->create([
+                        'metodo' => $pago['metodo'],
+                        'monto' => $pago['monto'],
+                        'cambio' => $pago['cambio'] ?? 0,
+                        'referencia' => $pago['referencia'] ?? null,
+                    ]);
+                }
+
+                if ($data['tipo_pago'] === 'credito' && $cliente) {
+                    $cliente->increment('saldo_credito', $total);
+                }
+
+                $puntosGanados = 0;
+                if ($cliente) {
+                    if ($puntosCanjeados > 0) {
+                        $loyalty->aplicarCanje($cliente, $venta, $puntosCanjeados, $descuentoPuntos, $this->sucursalId(), $request->user()->id);
+                    }
+
+                    $puntosGanados = $loyalty->calcularPuntosGanados($loyaltyConfig, $total, $items);
+                    if ($puntosGanados > 0) {
+                        $loyalty->registrarGanados($loyaltyConfig, $cliente, $venta, $puntosGanados, $this->sucursalId(), $request->user()->id);
+                    }
+                }
+
+                $venta->update(['puntos_ganados' => $puntosGanados, 'puntos_canjeados' => $puntosCanjeados]);
+
+                if ($caja) {
+                    $this->actualizarCaja($caja, $venta, 1);
+                }
+
+                return $venta->load(['user', 'cliente', 'items.producto', 'pagos']);
+            });
+        } catch (\Throwable $e) {
+            // El primer envío seguía en curso cuando llegó el reintento: choca la clave, o ya no hay existencias
+            // porque ese mismo cobro se las llevó.
+            return $this->ventaRepetida($data['clave'] ?? null) ?? throw $e;
+        }
 
         // Solo sincroniza existencias con Mercado Libre: sin descuento no hay nada que mandar.
         if ($descontarStock) {
@@ -322,6 +336,14 @@ class VentaController extends Controller
         }
 
         return response()->json($venta, 201);
+    }
+
+    /** La venta que ya se registró con esa clave, o null. */
+    private function ventaRepetida(?string $clave)
+    {
+        $venta = $clave ? Venta::withTrashed()->where('clave_local', $clave)->first() : null;
+
+        return $venta ? response()->json($venta->load(['user', 'cliente', 'items.producto', 'pagos'])) : null;
     }
 
     public function show(Venta $venta)

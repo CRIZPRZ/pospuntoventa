@@ -765,3 +765,13 @@ php artisan migrate --force
 - Todo lo que agregue un producto en el POS pasa por `intentarAgregar(producto, cuantas)`: valida existencias, fracciones y que no haya un cobro en curso. No llamar `addItem` directo.
 - Desplegar el backend antes que el frontend.
 - Test: `tests/Feature/CatalogoPosTest.php`.
+
+## Sonido al escanear y cobro sin conexión (2026-12-26)
+- **Sonido**: un bip al agregar y dos tonos graves si el código no existe, no hay existencias o no se pudo agregar (`beep` / `beepError` en `utils/scannerBeep.js`). Solo al escanear, no con los botones. Se apaga con la bocina del POS (`localStorage` `pos-sonido`, por equipo). En el POS la cámara se abre con `sonido={false}`: suena el resultado, no la lectura.
+- **Detectar la conexión** (`utils/conexion.js`): `navigator.onLine` sigue en true con el módem prendido y sin internet, y ahí los cobros fallaban. Ahora, si una petición no recibe respuesta (`sinRespuesta`: sin respuesta o 502/503/504), se pregunta al servidor con `HEAD /desktop-releases/version`, y cada 15 s hasta que conteste. No usar `navigator.onLine` directo.
+- **Cobrar sin conexión** abre la misma ventana con cambio y ticket (folio "Pendiente"; el definitivo se asigna al registrarse). No factura ni manda WhatsApp. Imprime con navegador o USB directo; una impresora por servidor necesita conexión. La configuración del ticket se guarda en `localStorage` (`pos-config-ticket-{empresa}`). Lo vendido se descuenta del catálogo del equipo (`descontarVendido`).
+- **No duplicar cobros**: el POS manda `clave` en `POST /api/ventas` y se guarda en `ventas.clave_local` (única por empresa). Si se repite, el servidor devuelve la venta ya registrada (200) sin mover caja ni existencias. Un cobro espera 15 s; si no hay respuesta se guarda en el equipo y se manda después con la MISMA clave. No generar otra al reintentar.
+- Las ventas guardadas se registran solas al volver la conexión o al abrir la app. Si el servidor rechaza una (sin existencias, caja cerrada) se queda guardada, con el motivo y el botón "Registrar ahora".
+- **Límite**: una venta guardada toma la fecha y la caja del momento en que se registra, no del cobro. Hay que dejar que se registren antes de cerrar caja.
+- Migración `2026_12_26_000002`: desplegar el backend antes que el frontend.
+- Test: `VentaLibreTest::test_reenviar_el_mismo_cobro_no_lo_registra_doble`.

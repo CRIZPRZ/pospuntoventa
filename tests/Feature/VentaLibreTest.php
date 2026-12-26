@@ -35,9 +35,9 @@ class VentaLibreTest extends TestCase
         $this->producto = Producto::query()->create(['empresa_id' => $empresa->id, 'nombre' => 'Blusa', 'precio' => 100, 'precio_compra' => 40, 'stock' => 5, 'control_stock' => true]);
     }
 
-    private function vender(array $items)
+    private function vender(array $items, array $extra = [])
     {
-        $request = Request::create('/api/ventas', 'POST', ['tipo_pago' => 'efectivo', 'items' => $items]);
+        $request = Request::create('/api/ventas', 'POST', $extra + ['tipo_pago' => 'efectivo', 'items' => $items]);
         $request->setUserResolver(fn () => $this->user);
 
         return app(VentaController::class)->store($request);
@@ -79,5 +79,26 @@ class VentaLibreTest extends TestCase
 
         $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
         $this->vender([['nombre' => 'Sin precio', 'cantidad' => 1]]);
+    }
+
+    /** Se cortó el internet después de registrar: el POS la manda otra vez con la misma clave. */
+    public function test_reenviar_el_mismo_cobro_no_lo_registra_doble(): void
+    {
+        $items = [['producto_id' => $this->producto->id, 'cantidad' => 5]]; // todo el stock: el segundo envío ya no alcanzaría
+        $una = $this->vender($items, ['clave' => 'abc']);
+        Caja::query()->update(['estado' => 'cerrada']);
+        $dos = $this->vender($items, ['clave' => 'abc']);
+
+        $this->assertSame([201, 200], [$una->getStatusCode(), $dos->getStatusCode()]);
+        $this->assertSame($una->getData()->id, $dos->getData()->id);
+        $this->assertCount(1, $dos->getData()->pagos);
+        $this->assertSame(1, Venta::count());
+        $this->assertEquals(500, Caja::query()->value('total_efectivo'));
+        $this->assertEquals(0, $this->producto->fresh()->stock);
+
+        // La clave es de cada negocio.
+        $otra = Empresa::query()->create(['nombre' => 'Otra', 'slug' => 'otra', 'email' => 'otra@example.test']);
+        Venta::query()->forceCreate(['empresa_id' => $otra->id, 'user_id' => $this->user->id, 'subtotal' => 1, 'total' => 1, 'tipo_pago' => 'efectivo', 'estado' => 'completada', 'clave_local' => 'abc']);
+        $this->assertSame(2, Venta::withoutGlobalScopes()->where('clave_local', 'abc')->count());
     }
 }
