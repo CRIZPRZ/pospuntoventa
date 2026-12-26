@@ -139,7 +139,7 @@
           <td>
             {{ $item->nombre_producto }}<br>
             @if($ver('mostrar_sku', false) && $item->producto?->codigo_barras)<span class="qty">{{ $item->producto->codigo_barras }}</span><br>@endif
-            <span class="qty">{{ $ver('mostrar_cantidad') ? (int)$item->cantidad.($ver('mostrar_precio_unitario') ? ' × ' : ' pza') : '' }}{{ $ver('mostrar_precio_unitario') ? '$'.number_format((float)$item->precio_unitario,2) : '' }}</span>
+            <span class="qty">{{ $ver('mostrar_cantidad') ? $item->cantidadTexto().($ver('mostrar_precio_unitario') ? ' × ' : ($item->unidad ? '' : ' pza')) : '' }}{{ $ver('mostrar_precio_unitario') ? '$'.number_format((float)$item->precio_unitario,2) : '' }}</span>
             @foreach($item->contenidoKit() as $pieza)<br><span class="qty">&nbsp;&nbsp;{{ $pieza }}</span>@endforeach
             @if($ver('mostrar_descuento') && (float)$item->descuento > 0)<br><span class="qty">{{ $item->promocion ?: 'Descuento' }}: −${{ number_format((float)$item->descuento,2) }}</span>@endif
           </td>

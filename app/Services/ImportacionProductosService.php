@@ -10,6 +10,7 @@ use App\Models\Marca;
 use App\Models\Producto;
 use App\Models\Proveedor;
 use Illuminate\Support\Collection;
+use App\Support\Cantidad;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
@@ -31,8 +32,9 @@ class ImportacionProductosService
         'precio_mayoreo'    => ['nullable', 'numeric', 'min:0', 'max:99999999'],
         'mayoreo_desde'     => ['nullable', 'integer', 'min:0', 'max:9999', 'not_in:1'],
         'precio_compra'     => ['nullable', 'numeric', 'min:0', 'max:99999999'],
-        'stock'             => ['nullable', 'integer', 'min:0', 'max:2000000000'],
-        'stock_minimo'      => ['nullable', 'integer', 'min:0', 'max:2000000000'],
+        'stock'             => ['nullable', 'numeric', 'min:0', 'max:999999999'],
+        'stock_minimo'      => ['nullable', 'numeric', 'min:0', 'max:999999999'],
+        'unidad'            => ['nullable', 'string', 'max:50'], // pieza, kg, litro, metro (Cantidad::unidad)
         'codigo_barras'     => ['nullable', 'string', 'max:255'],
         'categoria'         => ['nullable', 'string', 'max:255'],
         'marca'             => ['nullable', 'string', 'max:255'],
@@ -45,11 +47,12 @@ class ImportacionProductosService
     private const CATALOGOS = ['categoria' => Categoria::class, 'marca' => Marca::class, 'proveedor' => Proveedor::class];
 
     /** Campos que se comparan y restauran uno por uno (proveedores y stock van aparte). */
-    private const CAMPOS = ['nombre', 'codigo_barras', 'precio', 'precio_mayoreo', 'mayoreo_desde', 'precio_compra', 'stock_minimo', 'categoria_id', 'marca_id', 'activo', 'atributos'];
+    private const CAMPOS = ['nombre', 'codigo_barras', 'precio', 'precio_mayoreo', 'mayoreo_desde', 'precio_compra', 'stock_minimo', 'unidad', 'categoria_id', 'marca_id', 'activo', 'atributos'];
 
     private array $porCodigo = [];
     private array $porCodigoSinCeros = [];
     private array $porNombre = [];      // nombre => [id => tiene código]
+    private array $granel = [];         // id => cómo se vende (kg, litro, metro, pieza)
     private array $tocados = [];        // productos que ya procesó esta carga
     private array $idsCatalogo = [];
     private array $catalogosCreados = [];
@@ -102,13 +105,14 @@ class ImportacionProductosService
     private function diferencias(Producto $p, array $item): array
     {
         $dif = [];
-        foreach (['nombre', ...self::DINERO, 'mayoreo_desde', 'stock', 'stock_minimo'] as $campo) {
+        foreach (['nombre', ...self::DINERO, 'mayoreo_desde', 'stock', 'stock_minimo', 'unidad'] as $campo) {
             if (!isset($item[$campo])) {
                 continue;
             }
             $dinero = in_array($campo, self::DINERO, true);
-            $antes = $campo === 'nombre' ? $p->nombre : ($dinero ? round((float) $p->$campo, 2) : (int) $p->$campo);
-            $despues = $campo === 'nombre' ? $item['nombre'] : ($dinero ? round((float) $item[$campo], 2) : (int) $item[$campo]);
+            $texto = in_array($campo, ['nombre', 'unidad'], true);
+            $antes = $texto ? $p->$campo : ($dinero ? round((float) $p->$campo, 2) : Cantidad::num($p->$campo));
+            $despues = $texto ? $item[$campo] : ($dinero ? round((float) $item[$campo], 2) : Cantidad::num($item[$campo]));
             if ($antes !== $despues) {
                 $dif[$campo] = [$antes, $despues];
             }
@@ -176,9 +180,9 @@ class ImportacionProductosService
     {
         $producto = $productoId ? Producto::lockForUpdate()->findOrFail($productoId) : null;
         $antes = $producto ? $this->foto($producto) : null;
-        $stockAntes = (int) $producto?->stock;
+        $stockAntes = $producto?->stock ?? 0;
 
-        $data = array_intersect_key($item, array_flip(['nombre', ...self::DINERO, 'mayoreo_desde', 'stock', 'stock_minimo']));
+        $data = array_intersect_key($item, array_flip(['nombre', ...self::DINERO, 'mayoreo_desde', 'stock', 'stock_minimo', 'unidad']));
         // El código guardado manda (Excel puede traerlo sin ceros a la izquierda); solo se pone si faltaba.
         if (isset($item['codigo_barras']) && !$producto?->codigo_barras) {
             $data['codigo_barras'] = $item['codigo_barras'];
@@ -211,11 +215,11 @@ class ImportacionProductosService
             'accion'        => $antes ? 'actualizado' : 'creado',
             'antes'         => $antes,
             'despues'       => $despues,
-            'stock_delta'   => (int) $producto->stock - $stockAntes,
+            'stock_delta'   => Cantidad::num($producto->stock - $stockAntes),
             'movimiento_id' => (int) DB::table('inventario_movimientos')->where('producto_id', $producto->id)->max('id'),
         ]);
 
-        return !self::igual($antes, $despues) || (int) $producto->stock !== $stockAntes;
+        return !self::igual($antes, $despues) || $producto->stock !== $stockAntes;
     }
 
     /* ───────────── Emparejar renglones ───────────── */
@@ -223,8 +227,11 @@ class ImportacionProductosService
     private function indexar(?ImportacionProducto $importacion = null): void
     {
         Producto::query()->when($this->sucursalId, fn ($q, $id) => $q->where('sucursal_id', $id))
-            ->orderBy('id')->toBase()->get(['id', 'nombre', 'codigo_barras'])
-            ->each(fn ($p) => $this->indexarProducto($p->id, $p->nombre, $p->codigo_barras));
+            ->orderBy('id')->toBase()->get(['id', 'nombre', 'codigo_barras', 'unidad'])
+            ->each(function ($p) {
+                $this->indexarProducto($p->id, $p->nombre, $p->codigo_barras);
+                $this->granel[$p->id] = $p->unidad;
+            });
         $this->tocados = $importacion ? $importacion->items()->pluck('producto_id')->flip()->all() : [];
     }
 
@@ -254,6 +261,15 @@ class ImportacionProductosService
             $id = null;
             if (!$error) {
                 [$id, $error] = $this->buscar($item);
+            }
+            if (isset($item['unidad'])) {
+                $item['unidad'] = Cantidad::unidad($item['unidad']);
+                if ($item['unidad'] === null) {
+                    unset($item['unidad']); // no se reconoce: se queda como estaba
+                }
+            }
+            if (!$error && is_float(Cantidad::num($item['stock'] ?? 0)) && !Cantidad::esGranel($item['unidad'] ?? $this->granel[$id ?? 0] ?? null)) {
+                $error = "Las existencias traen fracción ({$item['stock']}), pero se vende por pieza. Agrega la columna \"Se vende por\" con kg.";
             }
             if (!$error && $id && isset($this->tocados[$id])) {
                 $error = 'Está repetido en el archivo; solo se tomó el primer renglón.';
@@ -350,7 +366,9 @@ class ImportacionProductosService
             $foto[$campo] = match (true) {
                 $valor === null => null,
                 in_array($campo, self::DINERO, true) => number_format((float) $valor, 2, '.', ''),
-                in_array($campo, ['stock_minimo', 'mayoreo_desde', 'categoria_id', 'marca_id'], true) => (int) $valor,
+                $campo === 'unidad' => Cantidad::esGranel($valor) ? $valor : null, // null = pieza (cargas anteriores no lo guardaban)
+                $campo === 'stock_minimo' => Cantidad::num($valor),
+                in_array($campo, ['mayoreo_desde', 'categoria_id', 'marca_id'], true) => (int) $valor,
                 default => $valor,
             };
         }
@@ -442,7 +460,7 @@ class ImportacionProductosService
                     'accion'      => 'restaurar',
                     'campos'      => $campos,
                     'proveedores' => $provsIntactos && !self::igual($item->antes['proveedores'], $actual['proveedores']) || ($provsIntactos && $item->antes['proveedor_id'] !== $actual['proveedor_id']),
-                    'stock'       => $item->stock_delta && !$stockFijado->has($p->id) ? max(0, (int) $p->stock - $item->stock_delta) : null,
+                    'stock'       => $item->stock_delta && !$stockFijado->has($p->id) ? max(0, Cantidad::num($p->stock - $item->stock_delta)) : null,
                     'motivo'      => $editados || !$provsIntactos || ($item->stock_delta && $stockFijado->has($p->id)) ? 'Se respetan los cambios hechos a mano después' : null,
                 ];
             });
@@ -507,6 +525,9 @@ class ImportacionProductosService
             if (!empty($data[$campo]) && !$modelo::whereKey($data[$campo])->exists()) {
                 $data[$campo] = null; // la borraron después
             }
+        }
+        if (array_key_exists('unidad', $data)) {
+            $data['unidad'] ??= 'pieza';
         }
         if ($paso['stock'] !== null) {
             $data['stock'] = $paso['stock'];

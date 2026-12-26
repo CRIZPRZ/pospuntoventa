@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\PedidoProveedor;
 use App\Models\Producto;
 use App\Models\ProductoNegado;
+use App\Support\Cantidad;
 use App\Support\Fechas;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
@@ -43,7 +44,7 @@ class ComprasService
         $productos = $this->surtibles($sucursalId)
             ->whereIn('id', $vendido->filter(fn ($v) => $v['piezas'] > 0)->keys()->merge($negados->keys()))
             ->with(['proveedor:id,nombre,telefono', 'proveedores:id,nombre', 'categoria:id,nombre'])
-            ->get(['id', 'nombre', 'codigo_barras', 'categoria_id', 'proveedor_id', 'precio_compra', 'stock', 'stock_minimo', 'created_at']);
+            ->get(['id', 'nombre', 'codigo_barras', 'categoria_id', 'proveedor_id', 'precio_compra', 'stock', 'stock_minimo', 'unidad', 'created_at']);
         $agotado = $this->diasAgotado($empresaId, $productos, $desde);
 
         $lista = $productos->map(function (Producto $p) use ($vendido, $primeraDelNegocio, $desde, $agotado, $enCamino, $general, $diasCompra, $negados) {
@@ -56,18 +57,18 @@ class ComprasService
                 $dias = max(self::MIN_DIAS, $inicio->diffInDays(now()) - ($agotado[$p->id] ?? 0));
                 $ritmo = $v['piezas'] / $dias;
             }
-            $stock = max(0, (int) $p->stock);
+            $stock = max(0, $p->stock);
             $camino = $enCamino[$p->id] ?? 0;
             $necesita = max((int) ceil(round($ritmo * $diasCompra, 4)), $p->stockMinimoEfectivo($general), $negados[$p->id]->piezas ?? 0);
 
             return [
                 'id' => $p->id, 'nombre' => $p->nombre, 'codigo_barras' => $p->codigo_barras, 'categoria' => $p->categoria?->nombre,
-                'stock' => (int) $p->stock, 'precio_compra' => (float) $p->precio_compra,
+                'stock' => $p->stock, 'unidad' => $p->unidad, 'precio_compra' => (float) $p->precio_compra,
                 'proveedor_id' => $p->proveedor?->id, 'proveedor' => $p->proveedor?->only(['id', 'nombre', 'telefono']),
                 'proveedores' => $p->proveedores,
-                'vendidas' => max(0, $v['piezas']), 'por_semana' => round($ritmo * 7, 1), 'dura_dias' => $ritmo > 0 ? (int) floor($stock / $ritmo) : ($stock > 0 ? null : 0),
+                'vendidas' => max(0, Cantidad::num($v['piezas'])), 'por_semana' => round($ritmo * 7, 1), 'dura_dias' => $ritmo > 0 ? (int) floor($stock / $ritmo) : ($stock > 0 ? null : 0),
                 'negadas' => isset($negados[$p->id]) ? $negados[$p->id]->only(['piezas', 'veces']) : null,
-                'en_camino' => $camino, 'pedir' => max(0, $necesita - $stock - $camino),
+                'en_camino' => $camino, 'pedir' => max(0, (int) ceil($necesita - $stock - $camino)), // a granel también se piden enteros,
             ];
         })->where('pedir', '>', 0)->sortBy([['dura_dias', 'asc'], ['vendidas', 'desc']])->values();
 
@@ -86,7 +87,7 @@ class ComprasService
     {
         $enCamino = $this->enCamino($sucursalId);
 
-        return $this->pendientesNegados($sucursalId)->with('producto:id,nombre,stock')->orderByDesc('veces')->orderByDesc('updated_at')->get()
+        return $this->pendientesNegados($sucursalId)->with('producto:id,nombre,stock,unidad')->orderByDesc('veces')->orderByDesc('updated_at')->get()
             ->map(fn (ProductoNegado $n) => $n->only(['id', 'piezas', 'veces', 'updated_at']) + [
                 'nombre' => $n->producto?->nombre ?? $n->nombre, 'producto' => $n->producto, 'en_camino' => $enCamino[$n->producto_id] ?? 0,
             ]);
@@ -127,7 +128,7 @@ class ComprasService
             ->distinct()->pluck('producto_id')->flip();
 
         $conStock = $this->surtibles($sucursalId)->where('stock', '>', 0)->with(['proveedor:id,nombre', 'categoria:id,nombre', 'marca:id,nombre'])
-            ->get(['id', 'nombre', 'codigo_barras', 'categoria_id', 'marca_id', 'proveedor_id', 'precio', 'precio_compra', 'stock', 'created_at']);
+            ->get(['id', 'nombre', 'codigo_barras', 'categoria_id', 'marca_id', 'proveedor_id', 'precio', 'precio_compra', 'stock', 'unidad', 'created_at']);
 
         $lista = $conStock->filter(fn (Producto $p) => $p->created_at <= $limite && ! isset($reciente[$p->id])
                 && (! isset($ultimas[$p->id]) || Carbon::parse($ultimas[$p->id]['ultima']) < $limite))
@@ -137,7 +138,7 @@ class ComprasService
                 return [
                     'id' => $p->id, 'nombre' => $p->nombre, 'codigo_barras' => $p->codigo_barras,
                     'categoria' => $p->categoria?->nombre, 'marca' => $p->marca?->nombre, 'proveedor' => $p->proveedor?->nombre,
-                    'stock' => (int) $p->stock, 'precio' => (float) $p->precio, 'precio_compra' => (float) $p->precio_compra,
+                    'stock' => $p->stock, 'unidad' => $p->unidad, 'precio' => (float) $p->precio, 'precio_compra' => (float) $p->precio_compra,
                     'parado' => round($p->stock * (float) $p->precio_compra, 2),
                     'ultima_venta' => $ultima?->toIso8601String(), 'dias' => (int) ($ultima ?? $p->created_at)->diffInDays(now()),
                 ];
@@ -146,7 +147,7 @@ class ComprasService
         return [
             'productos' => $lista,
             'resumen'   => [
-                'productos' => $lista->count(), 'piezas' => $lista->sum('stock'), 'parado' => round($lista->sum('parado'), 2),
+                'productos' => $lista->count(), 'piezas' => Cantidad::num($lista->sum('stock')), 'parado' => round($lista->sum('parado'), 2),
                 'inventario' => round($conStock->sum(fn ($p) => $p->stock * (float) $p->precio_compra), 2),
                 'sin_costo' => $lista->where('precio_compra', '<=', 0)->count(),
             ],
@@ -174,7 +175,7 @@ class ComprasService
         PedidoProveedor::where('estado', 'pendiente')->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))->pluck('items')
             ->each(function (array $items) use (&$total) {
                 foreach ($items as $i) {
-                    $total[$i['producto_id']] = ($total[$i['producto_id']] ?? 0) + (int) $i['cantidad'];
+                    $total[$i['producto_id']] = ($total[$i['producto_id']] ?? 0) + $i['cantidad'];
                 }
             });
 
@@ -185,7 +186,7 @@ class ComprasService
     private function vendido(int $empresaId, ?int $sucursalId, ?CarbonInterface $desde): Collection
     {
         $total = [];
-        $sumar = function (int $id, int $piezas, ?string $primera, ?string $ultima) use (&$total) {
+        $sumar = function (int $id, int|float $piezas, ?string $primera, ?string $ultima) use (&$total) {
             $t = $total[$id] ?? ['piezas' => 0, 'primera' => $primera, 'ultima' => $ultima];
             $total[$id] = ['piezas' => $t['piezas'] + $piezas, 'primera' => min($t['primera'] ?? $primera, $primera ?? $t['primera']), 'ultima' => max($t['ultima'], $ultima)];
         };
@@ -195,7 +196,7 @@ class ComprasService
 
         foreach ($items()->whereNotNull('i.producto_id')->whereNull('i.componentes')->groupBy('i.producto_id')
             ->selectRaw("i.producto_id, SUM(i.cantidad) piezas, MIN({$fecha}) primera, MAX({$fecha}) ultima")->get() as $f) {
-            $sumar($f->producto_id, (int) $f->piezas, $f->primera, $f->ultima);
+            $sumar($f->producto_id, (float) $f->piezas, $f->primera, $f->ultima);
         }
         foreach ($items()->whereNotNull('i.componentes')->select(['i.componentes', 'i.cantidad', 'v.created_at'])->cursor() as $f) {
             $cuando = $f->cantidad > 0 ? $f->created_at : null;
@@ -207,7 +208,7 @@ class ComprasService
             ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))->when($desde, fn ($q) => $q->where('created_at', '>=', $desde))
             ->groupBy('producto_id')->havingRaw('SUM(cantidad) < 0')
             ->selectRaw('producto_id, SUM(cantidad) piezas, MIN(created_at) primera, MAX(created_at) ultima')->get() as $f) {
-            $sumar($f->producto_id, -(int) $f->piezas, $f->primera, $f->ultima);
+            $sumar($f->producto_id, -(float) $f->piezas, $f->primera, $f->ultima);
         }
 
         // Solo devoluciones en el periodo: no hubo venta.

@@ -78,6 +78,13 @@ class ProductoController extends Controller
             default => null,
         };
 
+        // Etiqueta de báscula: el POS manda el número de producto que trae el código (sin ceros a la izquierda).
+        if ($request->filled('bascula')) {
+            $plu = ltrim((string) $request->input('bascula'), '0');
+            $query->whereIn('unidad', array_keys(\App\Support\Cantidad::GRANEL))
+                ->whereIn('codigo_barras', array_map(fn ($n) => str_pad($plu, $n, '0', STR_PAD_LEFT), range(max(1, strlen($plu)), 6)));
+        }
+
         // Filtros de estado: van aquí y no en el frontend, que solo tiene la página actual.
         match ($request->input('stock')) {
             'bajo'      => $query->stockBajo(InventarioService::stockMinimoGeneral()),
@@ -160,7 +167,7 @@ class ProductoController extends Controller
         $data = $this->validated($request, $producto);
         $proveedores = self::extraerProveedores($data);
         $motivo = $request->validate(['motivo_stock' => ['nullable', 'string', 'max:255']])['motivo_stock'] ?? null;
-        if (array_key_exists('stock', $data) && (int) $data['stock'] !== (int) $producto->stock && blank($motivo)) {
+        if (array_key_exists('stock', $data) && \App\Support\Cantidad::num($data['stock']) !== $producto->stock && blank($motivo)) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'motivo_stock' => "La existencia cambiaría de {$producto->stock} a {$data['stock']}. Escribe el motivo del cambio (ej. conteo físico, merma).",
             ]);
@@ -210,8 +217,9 @@ class ProductoController extends Controller
         abort_unless($request->user()->canAny(['registrar entradas', 'gestionar productos']), 403, 'No tienes permiso para agregar existencias.');
 
         $data = $request->validate([
-            'cantidad' => ['required', 'integer', 'min:1', 'max:100000'],
+            'cantidad' => ['required', 'numeric', 'gt:0', 'max:100000'],
         ]);
+        $data['cantidad'] = \App\Support\Cantidad::exigir($producto, $data['cantidad']);
 
         $producto = \Illuminate\Support\Facades\DB::transaction(function () use ($producto, $data) {
             $locked = Producto::lockForUpdate()->findOrFail($producto->id);
@@ -356,9 +364,10 @@ class ProductoController extends Controller
             'mayoreo_desde' => ['nullable', 'integer', 'min:0', 'max:9999', 'not_in:1'],
             'precio_compra' => ['nullable', 'numeric', 'min:0'],
             // Al editar solo hace falta si cambia: así no se pisa lo que se vendió con el formulario abierto.
-            'stock' => [$producto ? 'sometimes' : 'required', 'required', 'integer', 'min:0'],
-            'stock_minimo' => ['nullable', 'integer', 'min:0'],
-            'unidad' => ['nullable', 'string', 'max:50'],
+            'stock' => [$producto ? 'sometimes' : 'required', 'required', 'numeric', 'min:0', 'max:999999999'],
+            'stock_minimo' => ['nullable', 'numeric', 'min:0', 'max:999999999'],
+            // pieza, o a granel: kg, litro, metro (acepta fracciones).
+            'unidad' => ['sometimes', Rule::in(['pieza', ...array_keys(\App\Support\Cantidad::GRANEL)])],
             'imagen' => ['nullable', 'string', 'max:255'],
             'imagenes' => ['nullable', 'array', 'max:8'],
             'imagenes.*' => ['image', 'max:4096', 'dimensions:min_width=500,min_height=500'],

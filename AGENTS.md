@@ -740,3 +740,14 @@ php artisan migrate --force
 - Los importes por producto van antes de descuento para que sumen el Subtotal; con "Mostrar descuento" apagado van ya rebajados. Un pie borrado llega como `null` y sale vacío: no usar `??` con el texto de fábrica.
 - Se quitaron ajustes que no hacían nada: imprimir automáticamente (al cobrar ya se pregunta), velocidad, QR, y el logo y pie repetidos en Impresión.
 - Test: `tests/Feature/TicketVentaTest.php`.
+
+## Venta a granel: kilo, litro y metro (2026-12-26)
+- `productos.unidad`: `pieza` (default) o a granel `kg` | `litro` | `metro`. Solo a granel hay fracciones; por pieza el servidor responde 422. Existencias con 3 decimales; `venta_items.cantidad` con 5, para que "$50 de jamón" cobre exactamente $50. `venta_items.unidad` guarda cómo se vendió (null = pieza).
+- **No usar `(int)`, `parseInt` ni `integer` con cantidades o existencias.** Backend: `App\Support\Cantidad` (`num`, `exigir`, `texto`) y `CantidadCast`; frontend: `utils/cantidad.js`. Un valor sin fracción sigue siendo entero (5, no 5.0), así nada cambia para quien vende por pieza.
+- POS: un producto a granel abre `PesoModal` (peso o dinero, uno calcula al otro). El importe de cada renglón se redondea a centavos igual en los dos lados (`centavos` / `round`).
+- **Etiquetas de báscula**: EAN-13 que empieza con 2 = prefijo (2) + producto (5) + peso en gramos o precio en centavos (5) + verificador. Se busca primero el código tal cual y luego un producto a granel cuyo código de barras sea ese número (`GET /productos?bascula=12`). `config.pos.bascula`: `peso` (default) | `precio`. No se ha probado con una báscula real. No se lee el peso de una báscula conectada.
+- No aplica a granel: kits, 3x2, "2 por $150" y el mínimo general de mayoreo (sí el propio del producto). El % de descuento y la promoción por monto sí. En un ticket, 1.25 kg cuenta como una pieza.
+- Factura: KGM, LTR o MTR si el producto no tiene clave de unidad propia. Mercado Libre recibe solo la parte entera, y esa diferencia no se toma como cambio de existencia.
+- Las apps de Windows 1.0.13 y anteriores venden estos productos solo por unidad completa: avisar antes de usarlo con ellas.
+- La migración `2026_12_26_000001` no se debe revertir después de vender a granel: redondearía existencias y ventas.
+- Test: `tests/Feature/VentaGranelTest.php`.

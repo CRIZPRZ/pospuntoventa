@@ -36,7 +36,7 @@ class PromocionController extends Controller
         return response()->json($promos->map(fn (Promocion $p) => $p->toArray() + [
             'objetivos' => collect($p->ids)->filter(fn ($id) => isset($nombres[$p->aplica_a][$id]))
                 ->map(fn ($id) => ['id' => $id, 'nombre' => $nombres[$p->aplica_a][$id]])->values(),
-            'piezas'    => (int) ($ventas[$p->id]->piezas ?? 0),
+            'piezas'    => \App\Support\Cantidad::num($ventas[$p->id]->piezas ?? 0),
             'vendido'   => (float) ($ventas[$p->id]->vendido ?? 0),
         ]));
     }

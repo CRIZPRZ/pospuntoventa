@@ -78,6 +78,8 @@ class KitController extends Controller
         abort_if(array_sum(array_column($piezas, 'cantidad')) < 2, 422, 'Un kit lleva al menos 2 piezas.');
         abort_if($this->applySucursalScope(Producto::where('es_kit', false))->whereIn('id', array_keys($piezas))->count() !== count($piezas),
             422, 'Uno de los productos ya no existe o es otro kit. Quítalo del kit.');
+        abort_if(($granel = Producto::whereIn('id', array_keys($piezas))->whereIn('unidad', array_keys(\App\Support\Cantidad::GRANEL))->value('nombre')) !== null,
+            422, "{$granel} se vende a granel y los kits solo llevan piezas.");
         // Con el código repetido el escáner agregaría el otro producto.
         if (filled($data['codigo_barras'] ?? null)) {
             $otro = $this->applySucursalScope(Producto::where('codigo_barras', $data['codigo_barras']))->when($kit, fn ($q) => $q->whereKeyNot($kit->id))->value('nombre');

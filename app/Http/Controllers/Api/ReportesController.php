@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Services\InventarioService;
+use App\Support\Cantidad;
 use App\Support\Fechas;
 use App\Models\Venta;
 use App\Models\VentaItem;
@@ -112,7 +113,7 @@ class ReportesController extends Controller
 
         $totalVentas    = $ventas->whereNull('devolucion_de_id')->count(); // las devoluciones restan dinero, no son ventas
         $numCanceladas  = $ventasCanceladas->count();
-        $unidadesVendidas = (int) $items->sum('cantidad');
+        $unidadesVendidas = Cantidad::num($items->sum('cantidad'));
 
         if ($catIds !== null) {
             // Con categoría, los montos salen de las partidas de esa categoría, no
@@ -238,7 +239,7 @@ class ReportesController extends Controller
                 'valor_costo'        => (float) $valorInventario,
                 'valor_venta'        => (float) $valorInventarioVenta,
                 'ganancia_potencial' => (float) $valorInventarioVenta - $valorInventario,
-                'unidades'           => (int) $totalProductos,
+                'unidades'           => Cantidad::num($totalProductos),
                 'bajo_stock'         => $productosBajoStock,
                 'sin_stock'          => $productosSinStock,
             ],
@@ -304,7 +305,7 @@ class ReportesController extends Controller
             'total'    => (int) $v->total,
             'monto'    => (float) $v->monto,
             'ganancia' => round((float) $v->monto - (float) $v->costo, 2),
-            'unidades' => (int) $v->unidades,
+            'unidades' => Cantidad::num($v->unidades),
         ])->values());
     }
 
@@ -342,7 +343,7 @@ class ReportesController extends Controller
             ->get()
             ->map(fn ($item) => [
                 'producto'       => $item->nombre_producto,
-                'vendidos'       => (int) $item->total_vendido,
+                'vendidos'       => Cantidad::num($item->total_vendido),
                 'ingreso'        => (float) $item->total_ingreso,
                 'precio_promedio' => (float) round($item->precio_promedio, 2),
                 'libre'          => (bool) $item->libre, // venta libre (sin producto del catálogo)
@@ -379,10 +380,10 @@ class ReportesController extends Controller
                 return [
                     'producto_id'     => $p->id,
                     'producto'        => $p->nombre,
-                    'vendidos'        => (int) ($v->total_vendido ?? 0),
+                    'vendidos'        => Cantidad::num($v->total_vendido ?? 0),
                     'ingreso'         => (float) ($v->total_ingreso ?? 0),
                     'precio_promedio' => (float) round($v->precio_promedio ?? $p->precio, 2),
-                    'stock'           => (int) $p->stock,
+                    'stock'           => $p->stock,
                     'ultima_venta'    => $v?->ultima_venta ? Carbon::parse($v->ultima_venta, 'UTC')->setTimezone(Fechas::tz())->format('Y-m-d') : null,
                 ];
             })
@@ -570,7 +571,7 @@ class ReportesController extends Controller
                 'id'       => $v->user_id,
                 'nombre'   => $nombres[$v->user_id] ?? 'Usuario eliminado',
                 'ventas'   => (int) $v->ventas,
-                'piezas'   => (int) ($partidas[$v->user_id]->piezas ?? 0),
+                'piezas'   => Cantidad::num($partidas[$v->user_id]->piezas ?? 0),
                 'total'    => $total,
                 'ticket'   => $v->ventas > 0 ? round($total / $v->ventas, 2) : 0,
                 'ganancia' => $ganancia,
@@ -652,14 +653,14 @@ class ReportesController extends Controller
             ->groupBy('producto_id')
             ->get();
 
-        $totalPiezas  = (float) $items->sum('piezas');
+        $totalPiezas  = Cantidad::num($items->sum('piezas'));
         $totalIngreso = (float) $items->sum('ingreso');
         $pct = fn ($v, $t) => $t > 0 ? round($v * 100 / $t, 1) : 0;
 
         $producto = function (?VentaItem $i, string $campo, float $total) use ($pct) {
             return $i ? [
                 'id' => $i->producto_id, 'nombre' => $i->nombre,
-                'piezas' => (float) $i->piezas, 'ingreso' => round((float) $i->ingreso, 2),
+                'piezas' => Cantidad::num($i->piezas), 'ingreso' => round((float) $i->ingreso, 2),
                 'porcentaje' => $pct((float) $i->{$campo}, $total),
             ] : null;
         };
@@ -671,7 +672,7 @@ class ReportesController extends Controller
             $mejor = $items->groupBy(fn ($i) => $productos->get($i->producto_id)?->{$relacion}?->id)
                 ->filter(fn ($_, $k) => $k !== '' && $k !== null)
                 ->map(fn ($g, $k) => ['id' => (int) $k, 'nombre' => $productos->get($g->first()->producto_id)->{$relacion}->nombre,
-                    'piezas' => (float) $g->sum('piezas'), 'ingreso' => round((float) $g->sum('ingreso'), 2), 'productos' => $g->count()])
+                    'piezas' => Cantidad::num($g->sum('piezas')), 'ingreso' => round((float) $g->sum('ingreso'), 2), 'productos' => $g->count()])
                 ->sortByDesc('ingreso')->first();
 
             return $mejor ? $mejor + ['porcentaje' => $pct($mejor['ingreso'], $totalIngreso)] : null;
@@ -707,7 +708,7 @@ class ReportesController extends Controller
             ->map(fn ($p) => [
                 'id'       => $p->id,
                 'nombre'   => $p->nombre,
-                'stock'    => (int) $p->stock,
+                'stock'    => $p->stock,
                 'minimo'   => $p->stockMinimoEfectivo($minimoGeneral),
                 'categoria' => $p->categoria?->nombre,
                 'marca'    => $p->marca?->nombre,

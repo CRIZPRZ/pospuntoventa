@@ -68,7 +68,7 @@ class CotizacionController extends Controller
             'items'                     => 'required|array|min:1',
             'items.*.producto_id'       => 'nullable|exists:productos,id',
             'items.*.descripcion'       => 'required|string|max:500',
-            'items.*.cantidad'          => 'required|numeric|min:0.01',
+            'items.*.cantidad'          => 'required|numeric|min:0.001',
             'items.*.precio_unitario'   => 'required|numeric|min:0',
             'items.*.descuento'         => 'nullable|numeric|min:0|max:100',
         ]);
@@ -148,7 +148,7 @@ class CotizacionController extends Controller
             'items'                     => 'nullable|array|min:1',
             'items.*.producto_id'       => 'nullable|exists:productos,id',
             'items.*.descripcion'       => 'required_with:items|string|max:500',
-            'items.*.cantidad'          => 'required_with:items|numeric|min:0.01',
+            'items.*.cantidad'          => 'required_with:items|numeric|min:0.001',
             'items.*.precio_unitario'   => 'required_with:items|numeric|min:0',
             'items.*.descuento'         => 'nullable|numeric|min:0|max:100',
         ]);
@@ -247,6 +247,7 @@ class CotizacionController extends Controller
                 'precio_unitario' => $item->precio_unitario,
                 'costo_unitario'  => $item->producto ? \App\Services\KitService::costo($item->producto) : 0,
                 'cantidad'        => $item->cantidad,
+                'unidad'          => \App\Support\Cantidad::esGranel($item->producto?->unidad) ? $item->producto->unidad : null,
                 'descuento'       => $item->descuento,
                 'subtotal'        => $item->subtotal,
             ]);
@@ -368,7 +369,7 @@ class CotizacionController extends Controller
                  <td style="padding:8px;border-bottom:1px solid #f3f4f6;text-align:right">$%s</td>
                  <td style="padding:8px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:600">$%s</td></tr>',
                 htmlspecialchars($item->descripcion),
-                number_format($item->cantidad, 2),
+                (string) $item->cantidad,
                 number_format($item->precio_unitario, 2),
                 number_format($item->subtotal, 2)
             );
@@ -443,7 +444,7 @@ class CotizacionController extends Controller
             $itemsHtml .= sprintf(
                 '<tr><td>%s</td><td style="text-align:center">%s</td><td style="text-align:right">$%s</td><td style="text-align:right">$%s</td></tr>',
                 htmlspecialchars($item->descripcion),
-                number_format($item->cantidad, 2),
+                (string) $item->cantidad,
                 number_format($item->precio_unitario, 2),
                 number_format($item->subtotal, 2)
             );
@@ -572,7 +573,7 @@ class CotizacionController extends Controller
         $businessName = $svc->resolveBusinessName((int) $cotizacion->empresa_id, $sucursalId, $technicalConfig, $publicConfig);
 
         $itemLines = $cotizacion->items->take(5)->map(function ($item) {
-            return '▸ ' . ($item->descripcion ?? $item->nombre_producto ?? '—') . ' × ' . (int) $item->cantidad
+            return '▸ ' . ($item->descripcion ?? $item->nombre_producto ?? '—') . ' × ' . $item->cantidad
                 . ' — $' . number_format((float) ($item->precio_unitario * $item->cantidad), 2);
         })->implode("\n");
 

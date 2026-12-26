@@ -116,7 +116,7 @@
         <tr>
           <td>
             {{ $desc }}<br>
-            <span class="qty">{{ number_format((float)$item->cantidad,2) }} × ${{ number_format((float)$item->precio_unitario,2) }}
+            <span class="qty">{{ \App\Support\Cantidad::num($item->cantidad) }} × ${{ number_format((float)$item->precio_unitario,2) }}
             @if((float)($item->descuento??0)>0) · desc. {{ $item->descuento }}%@endif
             </span>
           </td>

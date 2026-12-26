@@ -10,6 +10,7 @@ use App\Models\ProductoNegado;
 use App\Models\Proveedor;
 use App\Services\ComprasService;
 use App\Services\MercadoLibreService;
+use App\Support\Cantidad;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -69,7 +70,7 @@ class ComprasController extends Controller
         $pedido = PedidoProveedor::create([
             'proveedor_id' => $data['proveedor_id'] ?? null, 'user_id' => $request->user()->id, 'estado' => 'pendiente',
             'items' => array_map(fn ($i) => [
-                'producto_id' => (int) $i['producto_id'], 'nombre' => $productos[$i['producto_id']]->nombre, 'cantidad' => (int) $i['cantidad'],
+                'producto_id' => (int) $i['producto_id'], 'nombre' => $productos[$i['producto_id']]->nombre, 'cantidad' => Cantidad::exigir($productos[$i['producto_id']], $i['cantidad']),
                 'costo' => (float) ($i['costo_unitario'] ?? $productos[$i['producto_id']]->precio_compra),
             ], $data['items']),
         ]);
@@ -154,7 +155,7 @@ class ComprasController extends Controller
         return [
             'items'                  => ['required', 'array', 'min:1', 'max:1000'],
             'items.*.producto_id'    => ['required', 'integer', 'distinct'],
-            'items.*.cantidad'       => ['required', 'integer', "min:{$minimo}", 'max:100000'],
+            'items.*.cantidad'       => ['required', 'numeric', $minimo ? 'gt:0' : 'min:0', 'max:100000'],
             'items.*.costo_unitario' => ['nullable', 'numeric', 'min:0', 'max:9999999'],
         ];
     }

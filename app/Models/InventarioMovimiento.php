@@ -25,9 +25,9 @@ class InventarioMovimiento extends Model
     ];
 
     protected $casts = [
-        'cantidad'       => 'integer',
-        'stock_antes'    => 'integer',
-        'stock_despues'  => 'integer',
+        'cantidad'       => \App\Casts\CantidadCast::class,
+        'stock_antes'    => \App\Casts\CantidadCast::class,
+        'stock_despues'  => \App\Casts\CantidadCast::class,
         'costo_unitario' => 'decimal:2',
     ];
 

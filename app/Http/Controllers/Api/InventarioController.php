@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Support\Cantidad;
 use App\Support\Fechas;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use App\Http\Controllers\Controller;
@@ -90,7 +91,7 @@ class InventarioController extends Controller
         abort_unless($request->user()->can('gestionar productos'), 403, 'No tienes permiso para ajustar existencias.');
         $data = $request->validate([
             'producto_id' => ['required', 'integer'],
-            'existencia'  => ['required', 'integer', 'min:0', 'max:9999999'],
+            'existencia'  => ['required', 'numeric', 'min:0', 'max:9999999'],
             'motivo'      => ['required', 'string', 'max:255'],
         ], ['motivo.required' => 'Escribe el motivo del ajuste (ej. conteo físico, merma, producto dañado).']);
 
@@ -98,7 +99,8 @@ class InventarioController extends Controller
             $p = Producto::query()->lockForUpdate()->findOrFail($data['producto_id']);
             $p->rechazarSiEsKit();
             abort_if($this->sucursalId() && $p->sucursal_id && (int) $p->sucursal_id !== $this->sucursalId(), 404);
-            if ((int) $p->stock === (int) $data['existencia']) {
+            $data['existencia'] = Cantidad::exigir($p, $data['existencia']);
+            if ($p->stock === $data['existencia']) {
                 throw \Illuminate\Validation\ValidationException::withMessages(['existencia' => "La existencia ya es {$data['existencia']}."]);
             }
             InventarioService::con(
@@ -155,19 +157,19 @@ class InventarioController extends Controller
             ->paginate($request->integer('per_page', 50));
 
         return response()->json([
-            'producto' => $producto->only(['id', 'nombre', 'codigo_barras', 'stock', 'stock_minimo', 'precio_compra', 'precio']) + [
+            'producto' => $producto->only(['id', 'nombre', 'codigo_barras', 'unidad', 'stock', 'stock_minimo', 'precio_compra', 'precio']) + [
                 'categoria' => $producto->categoria?->nombre,
                 'marca'     => $producto->marca?->nombre,
-                'minimo'    => (int) $producto->stock_minimo ?: InventarioService::stockMinimoGeneral(),
+                'minimo'    => $producto->stock_minimo ?: InventarioService::stockMinimoGeneral(),
                 'es_kit'    => (bool) $producto->es_kit,
                 'eliminado' => $producto->trashed(),
             ],
             'resumen'  => [
-                'entradas'       => (int) ($resumen->entradas ?? 0),
-                'salidas'        => (int) ($resumen->salidas ?? 0),
+                'entradas'       => Cantidad::num($resumen->entradas ?? 0),
+                'salidas'        => Cantidad::num($resumen->salidas ?? 0),
                 'entradas_costo' => round((float) ($resumen->entradas_costo ?? 0), 2),
                 'salidas_costo'  => round((float) ($resumen->salidas_costo ?? 0), 2),
-                'stock'          => (int) $producto->stock,
+                'stock'          => $producto->stock,
             ],
             'movimientos' => $movs,
         ]);
@@ -222,7 +224,7 @@ class InventarioController extends Controller
             'actualizar_costo'       => ['nullable', 'boolean'],
             'items'                  => ['required', 'array', 'min:1', 'max:1000'],
             'items.*.producto_id'    => ['required', 'integer'],
-            'items.*.cantidad'       => ['required', 'integer', 'min:1', 'max:100000'],
+            'items.*.cantidad'       => ['required', 'numeric', 'gt:0', 'max:100000'],
             'items.*.costo_unitario' => ['nullable', 'numeric', 'min:0'],
         ], [
             'items.required' => 'Agrega al menos un producto con cantidad.',

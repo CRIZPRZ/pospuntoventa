@@ -65,7 +65,7 @@ class PedidoController extends Controller
             'items'                     => 'required|array|min:1',
             'items.*.producto_id'       => 'nullable|exists:productos,id',
             'items.*.descripcion'       => 'required|string|max:500',
-            'items.*.cantidad'          => 'required|numeric|min:0.01',
+            'items.*.cantidad'          => 'required|numeric|min:0.001',
             'items.*.precio_unitario'   => 'required|numeric|min:0',
             'items.*.descuento'         => 'nullable|numeric|min:0|max:100',
         ]);
@@ -123,7 +123,7 @@ class PedidoController extends Controller
             'items'                     => 'nullable|array|min:1',
             'items.*.producto_id'       => 'nullable|exists:productos,id',
             'items.*.descripcion'       => 'required_with:items|string|max:500',
-            'items.*.cantidad'          => 'required_with:items|numeric|min:0.01',
+            'items.*.cantidad'          => 'required_with:items|numeric|min:0.001',
             'items.*.precio_unitario'   => 'required_with:items|numeric|min:0',
             'items.*.descuento'         => 'nullable|numeric|min:0|max:100',
         ]);
@@ -271,7 +271,7 @@ class PedidoController extends Controller
         $businessName = $svc->resolveBusinessName((int) $pedido->empresa_id, $sucursalId, $technicalConfig, $publicConfig);
 
         $itemLines = $pedido->items->take(5)->map(function ($item) {
-            return '▸ ' . ($item->descripcion ?? $item->nombre_producto ?? '—') . ' × ' . (int) $item->cantidad
+            return '▸ ' . ($item->descripcion ?? $item->nombre_producto ?? '—') . ' × ' . $item->cantidad
                 . ' — $' . number_format((float) ($item->precio_unitario * $item->cantidad), 2);
         })->implode("\n");
 
@@ -418,7 +418,7 @@ class PedidoController extends Controller
                  <td style="padding:8px;border-bottom:1px solid #f3f4f6;text-align:right">$%s</td>
                  <td style="padding:8px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:600">$%s</td></tr>',
                 htmlspecialchars($item->descripcion),
-                number_format($item->cantidad, 2),
+                (string) $item->cantidad,
                 number_format($item->precio_unitario, 2),
                 number_format($item->subtotal, 2)
             );

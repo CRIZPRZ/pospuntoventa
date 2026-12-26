@@ -20,8 +20,8 @@ Extrae cada producto comprado como un renglón:
 - codigo: el código del producto tal como está impreso (código de barras o clave del proveedor). Cópialo exacto, sin espacios. null si el renglón no trae código.
 - descripcion: la descripción del producto tal como está impresa.
 - marca: la marca del producto si se distingue en la descripción (p. ej. "pink up", "bissu", "italia"), escrita como nombre propio ("Pink Up"). null si no se distingue.
-- cantidad: número de piezas.
-- precio_unitario: precio por pieza tal como está impreso.
+- cantidad: número de piezas, o el peso o medida con sus decimales si se vende por kilo, litro o metro.
+- precio_unitario: precio por pieza (o por kilo, litro o metro) tal como está impreso.
 - importe: importe del renglón (cantidad × precio) tal como está impreso.
 
 Reglas:

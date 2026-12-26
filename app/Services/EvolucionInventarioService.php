@@ -195,7 +195,7 @@ class EvolucionInventarioService
     private function mas(array $a, array $b, int $signo = 1): array
     {
         return [
-            'unidades' => (int) $a['unidades'] + $signo * (int) $b['unidades'],
+            'unidades' => \App\Support\Cantidad::num((float) $a['unidades'] + $signo * (float) $b['unidades']),
             'costo'    => round((float) $a['costo'] + $signo * (float) $b['costo'], 2),
             'venta'    => round((float) $a['venta'] + $signo * (float) $b['venta'], 2),
         ];

@@ -27,7 +27,7 @@ class HistorialProductoService
         'mayoreo_desde'     => ['Mayoreo desde', 'minimo'],
         'precio_compra'     => ['Precio de compra', 'dinero'],
         'stock_minimo'      => ['Stock mínimo', 'minimo'],
-        'unidad'            => ['Unidad', 'texto'],
+        'unidad'            => ['Se vende por', 'texto'],
         'categoria_id'      => ['Categoría', Categoria::class],
         'marca_id'          => ['Marca', Marca::class],
         'proveedor_id'      => ['Proveedor principal', Proveedor::class],
@@ -115,7 +115,7 @@ class HistorialProductoService
         return match ($tipo) {
             'texto'  => (string) $valor,
             'dinero' => (float) $valor == 0 ? null : '$' . number_format((float) $valor, 2),
-            'minimo' => (int) $valor === 0 ? null : (string) (int) $valor,
+            'minimo' => (float) $valor == 0 ? null : (string) \App\Support\Cantidad::num($valor),
             default  => $tipo::withoutGlobalScopes()->whereKey($valor)->value('nombre') ?? "#{$valor}",
         };
     }

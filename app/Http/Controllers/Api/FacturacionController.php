@@ -763,7 +763,7 @@ class FacturacionController extends Controller
                  <td style="padding:8px;border-bottom:1px solid #f3f4f6;text-align:right">$%s</td>
                  <td style="padding:8px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:600">$%s</td></tr>',
                 htmlspecialchars($item->nombre_producto),
-                number_format((float) $item->cantidad, 2),
+                (string) \App\Support\Cantidad::num($item->cantidad),
                 number_format((float) $item->precio_unitario, 2),
                 number_format((float) $item->subtotal, 2)
             );
@@ -837,7 +837,7 @@ class FacturacionController extends Controller
         $devueltos = $devoluciones->flatMap->items->groupBy('origen_item_id');
         $partidas = $venta->items->map(function ($item) use ($devueltos) {
             $neto = clone $item;
-            $neto->cantidad += (int) $devueltos->get($item->id)?->sum('cantidad');
+            $neto->cantidad += $devueltos->get($item->id)?->sum('cantidad') ?? 0;
             $neto->subtotal = round((float) $item->subtotal + (float) $devueltos->get($item->id)?->sum('subtotal'), 2);
 
             return $neto;
@@ -849,12 +849,14 @@ class FacturacionController extends Controller
 
         $items = $partidas->map(function ($item, $i) use ($importes) {
             $cantidad = (float) $item->cantidad;
+            [, $claveGranel, $nombreGranel] = \App\Support\Cantidad::GRANEL[$item->unidad ?? ''] ?? [null, null, null];
+            $clavePropia = $item->producto?->clave_unidad_sat ?: 'H87';
 
             return [
                 'descripcion'    => mb_strtoupper($item->nombre_producto),
                 'clave_sat'      => $item->producto?->clave_sat        ?? '01010101',
-                'clave_unidad'   => $item->producto?->clave_unidad_sat ?? 'H87',
-                'unidad'         => 'Pieza',
+                'clave_unidad'   => $clavePropia === 'H87' && $claveGranel ? $claveGranel : $clavePropia,
+                'unidad'         => $nombreGranel ?? 'Pieza',
                 'precio_con_iva' => $cantidad > 0 ? round($importes[$i] / $cantidad, 6) : 0,
                 'cantidad'       => $cantidad,
                 // Importe cobrado de la partida con IVA (Fiscor lo usa tal cual, sin redondeos).

@@ -7,6 +7,7 @@ use App\Models\Cliente;
 use App\Models\LoyaltyTransaction;
 use App\Models\User;
 use App\Models\Venta;
+use App\Support\Cantidad;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -25,7 +26,7 @@ class DevolucionService
      * Cuánto se regresa por esas piezas, sin guardar nada. Los importes se calculan sobre lo
      * devuelto acumulado: devolver pieza por pieza suma exactamente lo mismo que todo junto.
      *
-     * @param array<int, int> $cantidades piezas por id de partida
+     * @param array<int, int|float> $cantidades piezas por id de partida
      */
     public function calcular(Venta $venta, array $cantidades): array
     {
@@ -40,12 +41,17 @@ class DevolucionService
         $sub = ['total' => 0.0, 'antes' => 0.0, 'despues' => 0.0];
         $piezas = ['total' => 0, 'antes' => 0, 'despues' => 0];
         foreach ($venta->items as $item) {
-            $ya = -1 * (int) $itemsPrevios->where('origen_item_id', $item->id)->sum('cantidad');
-            $pide = (int) ($cantidades[$item->id] ?? 0);
-            $quedan = $item->cantidad - $ya;
-            abort_if($pide > $quedan, 422, "De {$item->nombre_producto} solo se pueden devolver {$quedan}.");
+            $ya = Cantidad::num(-1 * $itemsPrevios->where('origen_item_id', $item->id)->sum('cantidad'), 5);
+            $pide = Cantidad::num($cantidades[$item->id] ?? 0, 5);
+            $quedan = Cantidad::num($item->cantidad - $ya, 5);
+            // En pantalla se ven 3 decimales: 0.278 de una partida de 0.27778 es todo lo que queda.
+            if ($pide !== $quedan && Cantidad::num($pide) === Cantidad::num($quedan)) {
+                $pide = $quedan;
+            }
+            abort_if(is_float($pide) && ! Cantidad::esGranel($item->unidad), 422, "{$item->nombre_producto} se devuelve por pieza.");
+            abort_if($pide > $quedan, 422, "De {$item->nombre_producto} solo se pueden devolver " . Cantidad::texto($quedan, $item->unidad) . '.');
 
-            $importe = fn (int $n) => round((float) $item->subtotal * $n / max(1, $item->cantidad), 2);
+            $importe = fn (int|float $n) => round((float) $item->subtotal * $n / ($item->cantidad ?: 1), 2);
             $antes = $importe($ya);
             $despues = $importe($ya + $pide);
             $sub['total'] += (float) $item->subtotal;
@@ -62,7 +68,7 @@ class DevolucionService
 
         // Parte de la venta ya devuelta, por importe (o por piezas si todo fue regalado).
         $parte = fn (string $k) => $sub['total'] > 0 ? $sub[$k] / $sub['total'] : $piezas[$k] / $piezas['total'];
-        if ($piezas['despues'] === $piezas['total']) {
+        if (Cantidad::num($piezas['despues'], 5) === Cantidad::num($piezas['total'], 5)) {
             $sub['despues'] = $sub['total'];
         }
         // El total ya trae descuentos de venta y canje de puntos: se regresa lo que se pagó.
@@ -106,7 +112,7 @@ class DevolucionService
             $venta->setRelation('cliente', $cliente);
 
             $pedidos = collect($datos['items'])->keyBy('id');
-            $calculo = $this->calcular($venta, $pedidos->map(fn ($i) => (int) $i['cantidad'])->all());
+            $calculo = $this->calcular($venta, $pedidos->map(fn ($i) => $i['cantidad'])->all());
             $motivo = trim((string) ($datos['motivo'] ?? '')) ?: null;
             $esCambio = (bool) ($datos['cambio'] ?? false);
             // En un cambio el dinero se usa en la venta nueva: queda como efectivo a favor.
@@ -148,6 +154,7 @@ class DevolucionService
                     'precio_unitario' => $item->precio_unitario,
                     'costo_unitario'  => $item->costo_unitario,
                     'cantidad'        => -1 * $linea['cantidad'],
+                    'unidad'          => $item->unidad,
                     'descuento'       => 0,
                     'subtotal'        => -1 * $linea['subtotal'],
                     'promocion_id'    => $item->promocion_id,
@@ -160,7 +167,7 @@ class DevolucionService
                     InventarioService::con(
                         ['tipo' => 'devolucion', 'referencia' => $devolucion->folio, 'venta_id' => $devolucion->id, 'costo_unitario' => $costoPieza,
                             'nota' => "Devolución de {$venta->folio}" . ($motivo ? ": {$motivo}" : '')],
-                        fn () => $pieza->increment('stock', $linea['cantidad'] * $porUnidad)
+                        fn () => $pieza->increment('stock', Cantidad::num($linea['cantidad'] * $porUnidad))
                     );
                 }
             }

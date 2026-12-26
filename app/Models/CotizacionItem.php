@@ -14,7 +14,7 @@ class CotizacionItem extends Model
     ];
 
     protected $casts = [
-        'cantidad' => 'decimal:2',
+        'cantidad' => \App\Casts\CantidadCast::class,
         'precio_unitario' => 'decimal:2',
         'descuento' => 'decimal:2',
         'subtotal' => 'decimal:2',

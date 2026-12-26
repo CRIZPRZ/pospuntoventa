@@ -134,7 +134,7 @@ class TicketCompraService
                 $cantidad = round($importe / $precio, 3);
             }
             $revisar = $cantidad === null || $precio === null
-                || floor((float) $cantidad) != (float) $cantidad
+                || (floor((float) $cantidad) != (float) $cantidad && !\App\Support\Cantidad::esGranel($producto?->unidad))
                 || ($importe !== null && abs($cantidad * $precio - $importe) > 0.05);
 
             $resultado[] = [
@@ -216,7 +216,8 @@ class TicketCompraService
             'nombre'        => $p->nombre,
             'codigo_barras' => $p->codigo_barras,
             'codigo'        => $p->codigo,
-            'stock'         => (int) $p->stock,
+            'stock'         => $p->stock,
+            'unidad'        => $p->unidad,
             'precio'        => (float) $p->precio,
             'precio_compra' => (float) $p->precio_compra,
             'categoria_id'  => $p->categoria_id,
@@ -225,7 +226,7 @@ class TicketCompraService
     }
 
     /**
-     * @param  array<int, array{producto_id?:?int, nuevo?:?array, cantidad:int, costo_unitario?:?float, codigo_ticket?:?string, descripcion_ticket?:?string}>  $lineas
+     * @param  array<int, array{producto_id?:?int, nuevo?:?array, cantidad:int|float, costo_unitario?:?float, codigo_ticket?:?string, descripcion_ticket?:?string}>  $lineas
      * @return array{entrada: EntradaMercancia, creados: int, aprendidos: int}
      */
     public function confirmar(array $lineas, ?int $proveedorId, ?string $nota, bool $actualizarCosto, ?int $userId, ?int $categoriaDefault = null): array
@@ -279,6 +280,7 @@ class TicketCompraService
                         'precio'        => (float) $n['precio'],
                         'precio_compra' => $costo ?? 0,
                         'stock'         => 0,
+                        'unidad'        => $n['unidad'] ?? 'pieza',
                         'activo'        => true,
                         'control_stock' => true,
                     ]);
@@ -297,7 +299,7 @@ class TicketCompraService
                     $aprendidos++;
                 }
 
-                $items[] = ['producto_id' => $productoId, 'cantidad' => (int) $l['cantidad'], 'costo_unitario' => $costo, 'ligar_proveedor' => $ligar];
+                $items[] = ['producto_id' => $productoId, 'cantidad' => $l['cantidad'], 'costo_unitario' => $costo, 'ligar_proveedor' => $ligar];
             }
 
             $entrada = $this->inventario->registrarEntrada($items, $proveedorId, $nota, $actualizarCosto, $userId);

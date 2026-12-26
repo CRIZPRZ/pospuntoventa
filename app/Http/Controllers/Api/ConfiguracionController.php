@@ -93,6 +93,7 @@ class ConfiguracionController extends Controller
             'empresa'          => ['nullable', 'array'],
             'pos'              => ['nullable', 'array'],
             'pos.meta_diaria'  => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:99999999'],
+            'pos.bascula'      => ['sometimes', 'in:peso,precio'],
             'pos.meta_semanal' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:99999999'],
             'impresion'        => ['nullable', 'array'],
             'ticket'           => ['nullable', 'array'],
@@ -475,6 +476,8 @@ class ConfiguracionController extends Controller
                 'permitir_tarjeta'      => true,
                 'permitir_efectivo'     => true,
                 'requiere_caja'         => true,
+                // Etiquetas de báscula (EAN-13 que empieza con 2): qué traen los últimos 5 dígitos.
+                'bascula'               => 'peso',
                 'fondo_minimo_apertura' => 1000,
                 // Metas de venta (MetaVentaService). null = sin meta.
                 'meta_diaria'           => null,

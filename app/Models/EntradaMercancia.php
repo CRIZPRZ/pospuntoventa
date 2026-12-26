@@ -22,7 +22,7 @@ class EntradaMercancia extends Model
 
     protected $casts = [
         'total_productos' => 'integer',
-        'total_piezas'    => 'integer',
+        'total_piezas'    => \App\Casts\CantidadCast::class,
         'total_costo'     => 'decimal:2',
     ];
 

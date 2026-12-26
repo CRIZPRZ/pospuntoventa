@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Support\Cantidad;
 use App\Support\Fechas;
 use App\Models\Cliente;
 use App\Models\Caja;
@@ -91,7 +92,7 @@ class VentaController extends Controller
             'items.*.producto_id' => ['nullable', 'required_without:items.*.nombre', 'exists:productos,id'],
             'items.*.nombre' => ['nullable', 'string', 'max:150'],
             'items.*.costo_unitario' => ['nullable', 'numeric', 'min:0'],
-            'items.*.cantidad' => ['required', 'integer', 'min:1'],
+            'items.*.cantidad' => ['required', 'numeric', 'gt:0', 'max:9999999'], // con fracción solo a granel
             'items.*.precio_unitario' => ['nullable', 'numeric', 'min:0'],
             'items.*.descuento' => ['nullable', 'numeric', 'min:0'],
             // Promoción que aplicó el POS (su ahorro ya viene en `descuento`). Si ya no existe se ignora: puede ser una venta sin conexión.
@@ -138,9 +139,9 @@ class VentaController extends Controller
         $venta = DB::transaction(function () use ($request, $data, $caja, $fechaVenta, $descontarStock) {
             $promociones = Promocion::whereIn('id', array_filter(array_column($data['items'], 'promocion_id')))->pluck('nombre', 'id');
             $items = collect($data['items'])->map(function ($item) use ($descontarStock, $promociones) {
-                $cantidad = (int) $item['cantidad'];
-
                 if (empty($item['producto_id'])) {
+                    $cantidad = (int) $item['cantidad'];
+                    abort_if($cantidad != $item['cantidad'], 422, 'En una venta libre la cantidad debe ser un número entero.');
                     $nombre = trim((string) ($item['nombre'] ?? ''));
                     if ($nombre === '' || !isset($item['precio_unitario'])) {
                         abort(422, 'La venta libre necesita nombre y precio.');
@@ -154,6 +155,7 @@ class VentaController extends Controller
                 }
 
                 $producto = Producto::lockForUpdate()->findOrFail($item['producto_id']);
+                $cantidad = Cantidad::exigir($producto, $item['cantidad'], 5);
 
                 // Lo que sale del inventario: el producto, o las piezas si es un kit.
                 $componentes = null;
@@ -170,7 +172,7 @@ class VentaController extends Controller
 
                 $precio = (float) ($item['precio_unitario'] ?? $producto->precio);
                 $descuento = (float) ($item['descuento'] ?? 0);
-                $subtotal = max(0, ($precio * $cantidad) - $descuento);
+                $subtotal = max(0, round($precio * $cantidad - $descuento, 2));
 
                 return ['producto' => $producto, 'nombre' => $producto->nombre, 'costo' => $costo, 'piezas' => $piezas, 'componentes' => $componentes,
                     'promocion_id' => isset($promociones[$item['promocion_id'] ?? 0]) ? $item['promocion_id'] : null,
@@ -182,7 +184,7 @@ class VentaController extends Controller
             if ($descontarStock) {
                 foreach ($items->flatMap(fn ($i) => $i['piezas'] ?? [])->groupBy(fn ($x) => $x[0]->id) as $grupo) {
                     $p = $grupo[0][0];
-                    abort_if($p->stock < $grupo->sum(1), 422, "Stock insuficiente para {$p->nombre}");
+                    abort_if($p->stock < Cantidad::num($grupo->sum(1)), 422, "Stock insuficiente para {$p->nombre}");
                 }
             }
 
@@ -250,6 +252,7 @@ class VentaController extends Controller
                     'precio_unitario' => $item['precio'],
                     'costo_unitario' => $item['costo'],
                     'cantidad' => $item['cantidad'],
+                    'unidad' => Cantidad::esGranel($item['producto']?->unidad) ? $item['producto']->unidad : null,
                     'descuento' => $item['descuento'],
                     'subtotal' => $item['subtotal'],
                     'promocion_id' => $item['promocion_id'] ?? null,
@@ -264,7 +267,7 @@ class VentaController extends Controller
                 foreach ($descontarStock ? ($item['piezas'] ?? []) : [] as [$pieza, $salen, $costoPieza]) {
                     InventarioService::con(
                         ['tipo' => 'venta', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $costoPieza, 'nota' => $nota],
-                        fn () => $pieza->decrement('stock', $salen)
+                        fn () => $pieza->decrement('stock', Cantidad::num($salen))
                     );
                 }
             }
@@ -333,7 +336,7 @@ class VentaController extends Controller
     public function devolucionPrevia(Venta $venta, Request $request, DevolucionService $devoluciones)
     {
         $data = $this->validarDevolucion($request);
-        $calculo = $devoluciones->calcular($venta, collect($data['items'])->pluck('cantidad', 'id')->map(fn ($n) => (int) $n)->all());
+        $calculo = $devoluciones->calcular($venta, collect($data['items'])->pluck('cantidad', 'id')->all());
         unset($calculo['lineas']);
 
         return response()->json($calculo);
@@ -356,7 +359,7 @@ class VentaController extends Controller
         return $request->validate([
             'items'                  => ['required', 'array', 'min:1'],
             'items.*.id'             => ['required', 'integer', 'distinct'],
-            'items.*.cantidad'       => ['required', 'integer', 'min:1'],
+            'items.*.cantidad'       => ['required', 'numeric', 'gt:0'],
             'items.*.regresar_stock' => ['nullable', 'boolean'],
             'metodo'                 => ['nullable', Rule::in(['efectivo', 'tarjeta'])],
             'motivo'                 => ['nullable', 'string', 'max:255'],
@@ -396,7 +399,7 @@ class VentaController extends Controller
                 foreach ($venta->stock_descontado ? KitService::piezasDe($item) : [] as [$pieza, $porUnidad, $costoPieza]) {
                     InventarioService::con(
                         ['tipo' => 'cancelacion', 'referencia' => $venta->folio, 'venta_id' => $venta->id, 'costo_unitario' => $costoPieza, 'nota' => $request->input('motivo')],
-                        fn () => $pieza->increment('stock', $item->cantidad * $porUnidad)
+                        fn () => $pieza->increment('stock', Cantidad::num($item->cantidad * $porUnidad))
                     );
                 }
             }
@@ -610,11 +613,11 @@ class VentaController extends Controller
         // Items
         foreach ($venta->items as $item) {
             $nombre = $item->nombre_producto;
-            $cantidad = $item->cantidad;
+            $cantidad = $item->cantidadTexto() . ($item->unidad ? '' : 'x');
             $precio = number_format($item->precio_unitario, 2);
             $subtotal = number_format($item->subtotal, 2);
 
-            $printer->text("{$cantidad}x {$nombre}\n");
+            $printer->text("{$cantidad} {$nombre}\n");
             foreach ($item->contenidoKit() as $pieza) {
                 $printer->text("  {$pieza}\n");
             }

@@ -295,7 +295,7 @@ class MercadoLibreService
         $response = Http::withToken($this->getAccessToken())
             ->asJson()
             ->put(self::BASE_URL . "/items/{$meliItem->meli_item_id}", [
-                'available_quantity' => max(0, $producto->stock),
+                'available_quantity' => max(0, (int) floor($producto->stock)), // ML solo maneja enteros
             ]);
 
         if ($response->failed()) {
@@ -304,7 +304,7 @@ class MercadoLibreService
         }
 
         $meliItem->update([
-            'status' => $producto->stock > 0 ? 'active' : 'paused',
+            'status' => $producto->stock >= 1 ? 'active' : 'paused',
             'last_sync_at' => now(),
         ]);
 
@@ -438,7 +438,7 @@ class MercadoLibreService
             ->asJson()
             ->put(self::BASE_URL . "/items/{$meliItem->meli_item_id}", [
                 'status' => 'active',
-                'available_quantity' => max(1, $producto->stock),
+                'available_quantity' => max(1, (int) floor($producto->stock)),
             ]);
 
         if ($response->failed()) return false;
@@ -536,7 +536,7 @@ class MercadoLibreService
 
         // If stock changed on ML, update local
         $mlStock = $item['available_quantity'] ?? 0;
-        if ($pm->producto->control_stock && $pm->producto->stock !== $mlStock) {
+        if ($pm->producto->control_stock && (int) floor($pm->producto->stock) !== (int) $mlStock) { // 5.5 kg se publican como 5: no es un cambio
             InventarioService::con(
                 ['tipo' => 'mercado_libre', 'referencia' => $meliItemId, 'nota' => 'Stock sincronizado desde Mercado Libre'],
                 fn () => $pm->producto->update(['stock' => $mlStock])
@@ -1025,7 +1025,7 @@ class MercadoLibreService
                             'activo' => $body['status'] === 'active',
                             'disponible_ml' => true,
                             'control_stock' => true,
-                            'unidad' => 'pza',
+                            'unidad' => 'pieza',
                             'imagen' => $body['thumbnail'] ?? null,
                             'marca_id' => $this->marcaDesdeAtributos($body['attributes'] ?? []),
                         ]);

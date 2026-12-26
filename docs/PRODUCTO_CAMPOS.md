@@ -156,3 +156,21 @@ trae precio de mayoreo), Mercado Libre (un solo precio), kardex y reportes (usan
 
 No aplica: importar y exportar Excel, surtir, ticket con IA y ajuste (se hacen con las piezas), alta rápida (`CreateProductoModal`),
 Mercado Libre, `HistorialProductoService::CAMPOS` (`es_kit` no cambia; el contenido lo registra `KitController`).
+
+## 11. Venta a granel: kilo, litro y metro (2026-12-26)
+
+`productos.unidad` (`pieza` | `kg` | `litro` | `metro`). Las tres últimas aceptan fracciones en existencias y ventas.
+
+| Qué | Dónde |
+|---|---|
+| Reglas, texto y claves SAT | `App\Support\Cantidad`, `App\Casts\CantidadCast`; en el frontend `utils/cantidad.js` |
+| Validación al guardar | `Producto::saving` (fracción por pieza, granel dentro de un kit), `ProductoController::validated` |
+| Venta, devolución, cancelación | `VentaController`, `DevolucionService`, `venta_items.unidad` |
+| Inventario | `InventarioService`, `InventarioController`, `ComprasService`, `EvolucionInventarioService` |
+| Importar, ticket con IA, historial | `ImportacionProductosService`, `TicketCompraService`, `HistorialProductoService::CAMPOS` |
+| Factura | `FacturacionController::buildNormalizedInvoice` (KGM, LTR, MTR) |
+| Frontend | `PesoModal.jsx`, `POS.jsx`, `cartStore.js`, `ProductoModal.jsx`, `CreateProductoModal.jsx`, `schemas.js`, `exportarInventario.js`, `TicketFotoTab.jsx`, `Inventario.jsx`, `AjusteInventarioModal.jsx`, `DevolucionModal.jsx`, `ticketLayout.js`, `Configuracion.jsx` |
+| Tests | `tests/Feature/VentaGranelTest.php` |
+
+No aplica: kits, venta libre y productos negados (solo enteros), promociones 3x2 y "2 por $150", mayoreo general del negocio,
+filtro de Productos. Mercado Libre publica solo la parte entera.

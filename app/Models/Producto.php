@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Casts\CantidadCast;
+use App\Support\Cantidad;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -27,12 +29,17 @@ class Producto extends Model
     {
         $mayoreo = (float) $this->precio_mayoreo;
 
-        return $mayoreo > 0 && $mayoreo < (float) $this->precio ? ($this->mayoreo_desde ?: $general) : null;
+        // El mínimo general se piensa en piezas: a granel solo cuenta el del producto.
+        $desde = $this->mayoreo_desde ?: (Cantidad::esGranel($this->unidad) ? null : $general);
+
+        return $mayoreo > 0 && $mayoreo < (float) $this->precio ? $desde : null;
     }
 
     protected $casts = [
         'precio'            => 'decimal:2',
         'precio_compra'     => 'decimal:2',
+        'stock'             => CantidadCast::class,
+        'stock_minimo'      => CantidadCast::class,
         'activo'            => 'boolean',
         'control_stock'     => 'boolean',
         'es_kit'            => 'boolean',
@@ -43,9 +50,9 @@ class Producto extends Model
     ];
 
     /** Mínimo propio; si está vacío o en 0, el general del negocio (`InventarioService::stockMinimoGeneral()`). */
-    public function stockMinimoEfectivo(int $general): int
+    public function stockMinimoEfectivo(int $general): int|float
     {
-        return $this->stock_minimo > 0 ? (int) $this->stock_minimo : $general;
+        return $this->stock_minimo > 0 ? $this->stock_minimo : $general;
     }
 
     /** Queda algo, pero menos del mínimo (agotado va aparte). Misma regla que `src/utils/stock.js` del frontend. */
@@ -80,18 +87,26 @@ class Producto extends Model
         // Un kit no tiene existencias, costo ni proveedor propios (ver KitService), venga de donde venga el cambio.
         static::saving(function (self $model) {
             if ($model->es_kit) {
-                $model->forceFill(['stock' => 0, 'control_stock' => false, 'precio_compra' => 0, 'proveedor_id' => null]);
+                $model->forceFill(['stock' => 0, 'control_stock' => false, 'precio_compra' => 0, 'proveedor_id' => null, 'unidad' => 'pieza']);
+            }
+            // Las fracciones solo existen a granel (kg, litro, metro).
+            $granel = Cantidad::esGranel($model->unidad);
+            if ($model->isDirty(['stock', 'unidad']) && is_float($model->stock) && ! $granel) {
+                abort(422, "{$model->nombre} se vende por pieza: la existencia ({$model->stock}) debe ser un número entero.");
+            }
+            if ($granel && $model->exists && $model->isDirty('unidad') && $model->enKits()->exists()) {
+                abort(422, "{$model->nombre} está en un kit y los kits solo llevan piezas. Quítalo del kit para venderlo a granel.");
             }
         });
 
         // Kardex: todo cambio de stock queda en inventario_movimientos.
         // El contexto (venta, entrada, importación…) lo da InventarioService::con().
         static::created(function (self $model) {
-            \App\Services\InventarioService::registrarCambio($model, 0, (int) $model->stock, 'inicial');
+            \App\Services\InventarioService::registrarCambio($model, 0, $model->stock ?? 0, 'inicial');
         });
         static::updated(function (self $model) {
             if ($model->wasChanged('stock')) {
-                \App\Services\InventarioService::registrarCambio($model, (int) $model->getOriginal('stock'), (int) $model->stock, 'ajuste');
+                \App\Services\InventarioService::registrarCambio($model, $model->getOriginal('stock') ?? 0, $model->stock ?? 0, 'ajuste');
             }
             // Los demás datos (precio, nombre, categoría…) van al historial de cambios del producto.
             \App\Services\HistorialProductoService::registrarEdicion($model);

@@ -50,6 +50,6 @@ class ProductoMeli extends Model
             return max(0, $min ?? 0);
         }
 
-        return max(0, $this->producto?->stock ?? 0);
+        return max(0, (int) floor($this->producto?->stock ?? 0));
     }
 }

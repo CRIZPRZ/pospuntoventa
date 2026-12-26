@@ -8,6 +8,7 @@ use App\Models\EntradaMercancia;
 use App\Models\InventarioMovimiento;
 use App\Models\Producto;
 use App\Models\ProductoNegado;
+use App\Support\Cantidad;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -87,15 +88,15 @@ class InventarioService
      * sobre una instancia vieja calcula el valor en memoria con datos viejos,
      * pero la BD sí aplica el delta correcto.
      */
-    public static function registrarCambio(Producto $producto, int $antesMemoria, int $despuesMemoria, string $tipoDefault): void
+    public static function registrarCambio(Producto $producto, int|float $antesMemoria, int|float $despuesMemoria, string $tipoDefault): void
     {
-        $delta = $despuesMemoria - $antesMemoria;
+        $delta = Cantidad::num($despuesMemoria - $antesMemoria);
         if ($delta === 0) {
             return;
         }
 
         $ctx = self::contextoActual();
-        $despues = (int) (Producto::withoutGlobalScopes()->withTrashed()->whereKey($producto->id)->value('stock') ?? $despuesMemoria);
+        $despues = Cantidad::num(Producto::withoutGlobalScopes()->withTrashed()->whereKey($producto->id)->value('stock') ?? $despuesMemoria);
 
         $movimiento = InventarioMovimiento::create([
             'empresa_id'     => $producto->empresa_id,
@@ -125,7 +126,7 @@ class InventarioService
      * Entrada de mercancía (surtido): suma varias piezas de varios productos en
      * una sola operación y deja un movimiento 'entrada' por producto.
      *
-     * @param  array<int, array{producto_id:int, cantidad:int, costo_unitario?:float|null, ligar_proveedor?:bool}>  $items
+     * @param  array<int, array{producto_id:int, cantidad:int|float, costo_unitario?:float|null, ligar_proveedor?:bool}>  $items
      *         `ligar_proveedor: false` = no agregar el proveedor de la entrada a ese producto.
      */
     public function registrarEntrada(array $items, ?int $proveedorId, ?string $nota, bool $actualizarCosto, ?int $userId): EntradaMercancia
@@ -136,7 +137,7 @@ class InventarioService
             foreach ($items as $item) {
                 $id = (int) $item['producto_id'];
                 $porProducto[$id] ??= ['cantidad' => 0, 'costo_unitario' => null, 'ligar' => true];
-                $porProducto[$id]['cantidad'] += (int) $item['cantidad'];
+                $porProducto[$id]['cantidad'] += (float) $item['cantidad'];
                 $porProducto[$id]['ligar'] = $porProducto[$id]['ligar'] && ($item['ligar_proveedor'] ?? true);
                 if (isset($item['costo_unitario']) && $item['costo_unitario'] !== '' && $item['costo_unitario'] !== null) {
                     $porProducto[$id]['costo_unitario'] = (float) $item['costo_unitario'];
@@ -155,6 +156,7 @@ class InventarioService
             foreach ($porProducto as $productoId => $dato) {
                 $producto = Producto::lockForUpdate()->findOrFail($productoId);
                 $producto->rechazarSiEsKit();
+                $dato['cantidad'] = Cantidad::exigir($producto, $dato['cantidad']);
                 // Sin costo capturado: a cuánto lo vendió ese proveedor la última vez; si no se sabe, el precio de compra.
                 $costo = $dato['costo_unitario'] ?? (float) (($proveedorId
                     ? DB::table('producto_proveedor')->where(['producto_id' => $productoId, 'proveedor_id' => $proveedorId])->value('ultimo_costo')
