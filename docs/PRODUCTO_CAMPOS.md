@@ -174,3 +174,8 @@ Mercado Libre, `HistorialProductoService::CAMPOS` (`es_kit` no cambia; el conten
 
 No aplica: kits, venta libre y productos negados (solo enteros), promociones 3x2 y "2 por $150", mayoreo general del negocio,
 filtro de Productos. Mercado Libre publica solo la parte entera.
+
+## 12. Catálogo del POS (2026-12-26)
+
+Un campo que el POS necesite para vender (precio, regla, unidad…) se agrega también al `select` de `ProductoController::catalogoPos`:
+el producto escaneado sale de ahí y no de `GET /productos`. No incluir costos. Test: `tests/Feature/CatalogoPosTest.php`.

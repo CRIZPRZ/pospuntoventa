@@ -11,6 +11,7 @@ use App\Services\ImportacionProductosService;
 use App\Services\InventarioService;
 use App\Services\KitService;
 use App\Services\MercadoLibreService;
+use App\Support\Fechas;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Api\Concerns\ScopesBySucursal;
 use Illuminate\Http\Request;
@@ -24,6 +25,8 @@ class ProductoController extends Controller
 
     // Relaciones que siempre acompañan a un producto en las respuestas.
     public const RELACIONES = ['categoria', 'marca', 'proveedor', 'proveedores:id,nombre', 'mercadoLibre'];
+
+    private const PARTE_CATALOGO = 1000;
 
     public function __construct(private MercadoLibreService $meliService)
     {
@@ -135,6 +138,64 @@ class ProductoController extends Controller
         KitService::enriquecer($pagina->getCollection());
 
         return response()->json($pagina->through(fn (Producto $p) => $p->setAttribute('mayoreo_minimo', $p->mayoreoMinimo($general))));
+    }
+
+    /**
+     * Lo mínimo de cada producto para vender: el POS lo guarda en el equipo y al escanear no espera al servidor.
+     * `desde` = solo lo que cambió desde la `hora` de la respuesta anterior; `despues` = siguiente parte (id).
+     */
+    public function catalogoPos(Request $request)
+    {
+        $data = $request->validate(['desde' => ['nullable', 'integer', 'min:0'], 'despues' => ['nullable', 'integer', 'min:0']]);
+        $hora = now()->timestamp;
+        $general = InventarioService::mayoreoGeneral();
+
+        $query = $this->applySucursalScope(Producto::query())->select([
+            'id', 'nombre', 'codigo', 'codigo_barras', 'precio', 'precio_mayoreo', 'mayoreo_desde', 'stock', 'stock_minimo',
+            'unidad', 'categoria_id', 'marca_id', 'imagen', 'imagenes', 'control_stock', 'es_kit', 'activo', 'deleted_at',
+        ])->where('id', '>', $data['despues'] ?? 0)->orderBy('id')->limit(self::PARTE_CATALOGO);
+
+        if (isset($data['desde'])) {
+            // 30 s de margen: un cambio puede terminar de guardarse después de la hora con que se marcó.
+            // Los kits van siempre: sus existencias salen de sus piezas y no cambian su fecha.
+            $desde = \Illuminate\Support\Carbon::createFromTimestamp($data['desde'] - 30, config('app.timezone'));
+            $query->withTrashed()->where(fn ($q) => $q->where('updated_at', '>=', $desde)
+                ->orWhere(fn ($k) => $k->where('es_kit', true)->where('activo', true)->whereNull('deleted_at')));
+        } else {
+            $query->where('activo', true);
+        }
+
+        $productos = $query->get();
+        $ultimo = $productos->count() === self::PARTE_CATALOGO ? $productos->last()->id : null;
+        [$vigentes, $quitar] = $productos->partition(fn (Producto $p) => $p->activo && ! $p->trashed());
+        KitService::enriquecer($vigentes);
+
+        return response()->json([
+            'productos' => $vigentes->map(fn (Producto $p) => $p->setAttribute('mayoreo_minimo', $p->mayoreoMinimo($general))->makeHidden(['activo', 'deleted_at', 'precio_compra']))->values(),
+            'quitar'    => $quitar->pluck('id')->values(),
+            'siguiente' => $ultimo,
+            'hora'      => $hora,
+            'mayoreo'   => $general, // si cambia el general, el POS vuelve a pedir todo
+        ]);
+    }
+
+    /**
+     * Ids para los botones del POS: lo que más veces se vendió en 30 días. Cuenta ventas, no piezas.
+     * Lo que no se puede escanear (sin código, o a granel) pesa el triple: ahí es donde un botón ahorra tiempo.
+     */
+    public function masVendidos()
+    {
+        $ids = DB::table('ventas as v')->join('venta_items as i', 'i.venta_id', '=', 'v.id')->join('productos as p', 'p.id', '=', 'i.producto_id')
+            ->where('v.empresa_id', app('tenant_id'))
+            ->when($this->sucursalId(), fn ($q, $id) => $q->where('v.sucursal_id', $id)->where('p.sucursal_id', $id))
+            ->where('v.estado', '!=', 'cancelada')->whereNull('v.devolucion_de_id')
+            ->where('v.created_at', '>=', Fechas::haceDias(30))
+            ->where('p.activo', true)->whereNull('p.deleted_at')
+            ->groupBy('p.id', 'p.codigo_barras', 'p.unidad')
+            ->orderByRaw("COUNT(*) * CASE WHEN COALESCE(p.codigo_barras, '') = '' OR p.unidad IN ('kg', 'litro', 'metro') THEN 3 ELSE 1 END DESC")
+            ->orderByDesc('p.id')->limit(24)->pluck('p.id');
+
+        return response()->json(['ids' => $ids]);
     }
 
     public function store(Request $request)

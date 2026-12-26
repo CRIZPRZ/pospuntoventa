@@ -729,3 +729,17 @@ POST   /cortes/{id}/imprimir-termico   ← PENDIENTE IMPLEMENTAR (frontend ya lo
 - Las apps de Windows 1.0.13 y anteriores venden estos productos solo por unidad completa: avisar antes de usarlo con ellas.
 - La migración `2026_12_26_000001` no se debe revertir después de vender a granel: redondearía existencias y ventas.
 - Test: `tests/Feature/VentaGranelTest.php`.
+
+## Cobro exprés y escaneo al instante (2026-12-26)
+- **Al terminar de cobrar** (`CobroListoModal.jsx`): botones de billetes (`billetesPara`), cambio en grande, Enter = listo sin ticket, F12 = imprimir, F9 = facturar. Escanear ahí cierra la ventana y mete el producto en la venta del siguiente cliente (si queda otra venta pendiente con productos, abre una nueva). El lector se reconoce por su velocidad (`crearLector` en `utils/cobro.js`); por eso ahí no debe haber atajos con letras o números.
+- Imprimir ya no detiene la caja: la ventana se cierra y el ticket sale aparte. Facturar es un botón de esa ventana; antes se preguntaba después de cada venta.
+- **Escaneo**: el POS guarda el catálogo de la sucursal (`useCatalogoPos`) con `GET /api/productos/catalogo-pos` y busca ahí primero. Va al servidor si el código no está, si parece agotado o si el catálogo tiene más de 2 minutos sin ponerse al día (podría cobrar un precio viejo). Al cobrar, el servidor valida existencias como siempre.
+- `catalogo-pos`: solo campos para vender, en partes de 1,000 (`siguiente` → `despues`). Con `desde` (la `hora` de la respuesta anterior) manda solo cambios y `quitar` = ids que ya no se venden. Se pide cada 45 s y después de cada venta; completo cada 30 min. **Un cambio de producto hecho sin Eloquent debe actualizar `updated_at`**, si no el POS tarda hasta 30 min en verlo. Un campo que el POS necesite para vender se agrega al `select` de `ProductoController::catalogoPos`.
+- **Bug resuelto**: el catálogo para vender sin conexión solo guardaba 500 productos; ahora todos.
+- **Bug resuelto**: escanear mientras se registraba el cobro metía el producto en la venta que se estaba cerrando y se perdía. Ahora avisa que lo escaneen otra vez.
+- La búsqueda por nombre espera 180 ms sin teclear: antes un código de 13 dígitos hacía 13 consultas.
+- **Botones de los más vendidos** (`MasVendidos.jsx`, `GET /api/productos/mas-vendidos` → `{ids}`): por número de ventas en 30 días, no por piezas; lo que no se puede escanear (sin código o a granel) pesa el triple. Precio y existencia salen del catálogo del equipo. Los ids se guardan en `localStorage` para vender sin conexión. En escritorio van debajo del resumen, en el espacio que sobra (decisión del dueño), y el resumen no debe cambiar de alto al agregar un producto: movería "Cobrar" y los botones bajo el dedo. En celular, una fila bajo el buscador.
+- **Buscador**: ↑ ↓ eligen el resultado y Enter lo agrega (sin flechas, el primero; con un código numérico incompleto y varios resultados pide elegir). `3*` antes de buscar, escanear o tocar un botón agrega 3; a granel acepta fracción (`1.25*jamon`). Lógica en `leerMultiplo` y `renglonDeEnter` (`utils/catalogoPos.js`).
+- Todo lo que agregue un producto en el POS pasa por `intentarAgregar(producto, cuantas)`: valida existencias, fracciones y que no haya un cobro en curso. No llamar `addItem` directo.
+- Desplegar el backend antes que el frontend.
+- Test: `tests/Feature/CatalogoPosTest.php`.

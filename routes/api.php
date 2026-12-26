@@ -90,6 +90,8 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     Route::middleware('can:ver productos')->group(function () {
         Route::get('productos/buscar', [ProductoController::class, 'buscar']);
         Route::get('productos', [ProductoController::class, 'index']);
+        Route::get('productos/catalogo-pos', [ProductoController::class, 'catalogoPos']);
+        Route::get('productos/mas-vendidos', [ProductoController::class, 'masVendidos']);
         Route::get('productos/{producto}', [ProductoController::class, 'show']);
         // Campos personalizados de producto (Talla, Color…)
         Route::get('campos-producto', [\App\Http\Controllers\Api\CampoProductoController::class, 'index']);
