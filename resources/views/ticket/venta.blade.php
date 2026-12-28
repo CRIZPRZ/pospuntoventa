@@ -117,7 +117,7 @@
       @if($venta->cliente)<div class="meta-row">Cliente: <strong>{{ $venta->cliente->nombre }}</strong></div>@endif
       @if($ver('mostrar_metodo_pago'))
       <div class="meta-row">Pago:
-        <strong>{{ match($venta->tipo_pago) { 'efectivo'=>'Efectivo','tarjeta'=>'Tarjeta','credito'=>'Crédito','mixto'=>$venta->pagos->map(fn ($p) => ucfirst($p->metodo).' $'.number_format($p->monto, 2))->implode(' + '),default=>ucfirst($venta->tipo_pago)} }}</strong>
+        <strong>{{ match($venta->tipo_pago) { 'efectivo'=>'Efectivo','tarjeta'=>'Tarjeta','credito'=>'Crédito','anticipo'=>'Pagado en el pedido','mixto'=>$venta->pagos->map(fn ($p) => ucfirst($p->metodo).' $'.number_format($p->monto, 2))->implode(' + '),default=>ucfirst($venta->tipo_pago)} }}</strong>
       </div>
       @endif
     </div>

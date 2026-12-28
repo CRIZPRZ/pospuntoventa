@@ -65,6 +65,8 @@ class CortesController extends Controller
         $totalEfectivo = (float) ($pagosPorMetodo['efectivo'] ?? 0);
         $totalTarjeta  = (float) ($pagosPorMetodo['tarjeta'] ?? 0);
         $totalCredito  = (float) ($pagosPorMetodo['credito'] ?? 0);
+        // Pedidos entregados: su dinero entró a la caja cuando el cliente lo dejó.
+        $totalPedidos  = (float) ($pagosPorMetodo['anticipo'] ?? 0);
 
         $cajaQuery = DB::table('cajas')->whereBetween('abierta_at', $rango);
         if ($empresaId) {
@@ -99,16 +101,17 @@ class CortesController extends Controller
         $entradaCambio = $movCaja('destino_caja_id');
         $salidasCaja   = $movCaja('origen_caja_id');
 
-        $abonosQuery = DB::table('abonos')->whereBetween('created_at', $rango);
-        if ($empresaId) {
-            $abonosQuery->where('empresa_id', $empresaId);
+        // Pagos de clientes = abonos a su deuda + anticipos de pedidos.
+        $pagosClientes = 0.0;
+        $clientesCaja  = 0.0;
+        foreach (['abonos', 'pedido_pagos'] as $tabla) {
+            $recibido = DB::table($tabla)->whereBetween('created_at', $rango)
+                ->when($empresaId, fn ($q) => $q->where('empresa_id', $empresaId))
+                ->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId));
+            $pagosClientes += (float) (clone $recibido)->sum('monto');
+            // Al efectivo solo se suma lo que se recibió en efectivo y entró a la caja.
+            $clientesCaja += (float) $recibido->where('metodo_pago', 'efectivo')->where('fuera_de_caja', false)->sum('monto');
         }
-        if ($sucursalId) {
-            $abonosQuery->where('sucursal_id', $sucursalId);
-        }
-        $pagosClientes = (clone $abonosQuery)->sum('monto');
-        // Al efectivo solo se suma lo que se recibió en efectivo y entró a la caja.
-        $clientesCaja  = $abonosQuery->where('metodo_pago', 'efectivo')->where('fuera_de_caja', false)->sum('monto');
 
         // Del efectivo solo se resta lo que se pagó en efectivo y era de la caja.
         $pagosProveedores = 0;
@@ -181,6 +184,7 @@ class CortesController extends Controller
                 'tarjeta'  => $totalTarjeta,
                 'vales'    => 0.00,
                 'credito'  => $totalCredito,
+                'pedidos'  => $totalPedidos,
                 'total'    => $totalEfectivo + $totalTarjeta,
             ],
             'ventas_credito' => [
@@ -189,7 +193,7 @@ class CortesController extends Controller
             'ventas_departamento' => $ventasPorDepto,
             'pagos_clientes'      => $pagosClientes,
             'pagos_proveedores'   => $pagosProveedores,
-            'ventas_totales'      => $totalEfectivo + $totalTarjeta + $totalCredito,
+            'ventas_totales'      => $totalEfectivo + $totalTarjeta + $totalCredito + $totalPedidos,
         ]);
     }
 
@@ -244,6 +248,8 @@ class CortesController extends Controller
             ->whereRaw(($si ? '' : 'NOT ') . "(metodo_pago = 'efectivo' AND fuera_de_caja = 0)"), $t);
         $abonos = $deCaja('abonos', true);
         $abonosOtros = $deCaja('abonos', false);
+        $anticipos = $deCaja('pedido_pagos', true);
+        $anticiposOtros = $deCaja('pedido_pagos', false);
         $proveedores = $deCaja('pagos_proveedores', true);
         $proveedoresOtros = $deCaja('pagos_proveedores', false);
 
@@ -260,7 +266,7 @@ class CortesController extends Controller
         $salidas  = $movCaja('origen_caja_id');
 
         $porDia = [];
-        $totales = array_fill_keys(['num_ventas', 'efectivo', 'tarjeta', 'credito', 'ventas_totales', 'pagos_clientes', 'pagos_proveedores', 'entradas_caja', 'salidas_caja', 'efectivo_neto'], 0.0);
+        $totales = array_fill_keys(['num_ventas', 'efectivo', 'tarjeta', 'credito', 'pedidos', 'ventas_totales', 'pagos_clientes', 'pagos_proveedores', 'entradas_caja', 'salidas_caja', 'efectivo_neto'], 0.0);
         for ($d = \Illuminate\Support\Carbon::parse($desde); $d->toDateString() <= $hasta; $d->addDay()) {
             $f = $d->toDateString();
             $metodo = fn (string $m) => (float) ($pagos->first(fn ($p) => $p->fecha === $f && $p->metodo === $m)->total ?? 0);
@@ -270,12 +276,13 @@ class CortesController extends Controller
                 'efectivo'          => $metodo('efectivo'),
                 'tarjeta'           => $metodo('tarjeta'),
                 'credito'           => $metodo('credito'),
-                'pagos_clientes'    => (float) ($abonos[$f] ?? 0),
+                'pedidos'           => $metodo('anticipo'),
+                'pagos_clientes'    => (float) ($abonos[$f] ?? 0) + (float) ($anticipos[$f] ?? 0),
                 'pagos_proveedores' => (float) ($proveedores[$f] ?? 0),
                 'entradas_caja'     => (float) ($entradas[$f] ?? 0),
                 'salidas_caja'      => (float) ($salidas[$f] ?? 0),
             ];
-            $fila['ventas_totales'] = $fila['efectivo'] + $fila['tarjeta'] + $fila['credito'];
+            $fila['ventas_totales'] = $fila['efectivo'] + $fila['tarjeta'] + $fila['credito'] + $fila['pedidos'];
             // Efectivo que entró menos el que salió ese día (sin el fondo con que se abrió).
             $fila['efectivo_neto'] = $fila['efectivo'] + $fila['pagos_clientes'] + $fila['entradas_caja'] - $fila['pagos_proveedores'] - $fila['salidas_caja'];
             foreach ($totales as $k => $v) {
@@ -297,7 +304,7 @@ class CortesController extends Controller
             'fecha_inicio'        => $desde,
             'fecha_fin'           => $hasta,
             'por_dia'             => $porDia,
-            'pagos_clientes_otros' => (float) $abonosOtros->sum(),
+            'pagos_clientes_otros' => (float) $abonosOtros->sum() + (float) $anticiposOtros->sum(),
             'pagos_proveedores_otros' => (float) $proveedoresOtros->sum(),
             'ventas_departamento' => $deptos,
         ]);
@@ -469,7 +476,7 @@ class CortesController extends Controller
 
             <div class="line"></div>
             <div class="bold">PAGOS DE CLIENTES</div>
-            <div>Abonos del día: $' . number_format($corte['pagos_clientes'], 2) . '</div>
+            <div>Abonos y anticipos del día: $' . number_format($corte['pagos_clientes'], 2) . '</div>
 
             <div class="line"></div>
             <div class="bold">PAGOS A PROVEEDORES (SALIDAS)</div>
@@ -486,6 +493,7 @@ class CortesController extends Controller
         $html .= '
             </table>
             <div class="line"></div>
+            ' . (($corte['ventas_contado']['pedidos'] ?? 0) != 0 ? '<div class="center">Pedidos entregados (cobrados antes): $' . number_format($corte['ventas_contado']['pedidos'], 2) . '</div>' : '') . '
             <div class="center bold">VENTAS TOTALES: $' . number_format($corte['ventas_totales'], 2) . '</div>
             <div class="line"></div>
             <div class="center">*** FIN DEL CORTE ***</div>

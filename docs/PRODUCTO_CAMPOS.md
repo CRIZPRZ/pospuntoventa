@@ -74,7 +74,7 @@ Todos los caminos que llaman `Producto::create` / `update`:
 | Surtir desde ticket: por producto nuevo | `src/pages/inventario/TicketFotoTab.jsx` (`Fila`, `aFila`, `guardar`) |
 | Reportes: filtro | `src/pages/reportes/Reportes.jsx` (`filtrado`, `filtroNombre`) |
 | Roles: grupo de permisos | `src/pages/roles/Roles.jsx` → `MODULOS`, `PERM_LABELS` |
-| Plan / módulos de superadmin | `src/constants/modulos.js`, `superadmin/Planes.jsx`, `Empresas.jsx` — **marcas no es módulo de plan**: usa el módulo `categorias` |
+| Plan / módulos de superadmin | `src/constants/modulos.js`, `superadmin/Planes.jsx`, `Empresas.jsx` — **marcas no es módulo de plan**: es submódulo de `categorias` (`Empresa::SUBMODULOS`, `GRUPOS_MODULOS`) |
 
 ## 6. Tests
 

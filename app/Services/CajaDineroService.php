@@ -7,6 +7,7 @@ use App\Models\Caja;
 use App\Models\FondoCaja;
 use App\Models\MovimientoCaja;
 use App\Models\PagoProveedor;
+use App\Models\PedidoPago;
 use App\Models\Sucursal;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
@@ -62,6 +63,29 @@ class CajaDineroService
             ->map(fn (Caja $c) => ['id' => $c->id, 'nombre' => $c->user?->name, 'sugerida' => $c->id === $sugerida]);
     }
 
+    /**
+     * Turno al que entra (o del que sale) un pago en efectivo de un cliente, ya bloqueado para que no se cierre
+     * mientras tanto. `caja_id` en `$datos`: id = esa caja; null = no pasó por la caja. Si no viene (apps
+     * anteriores) se usa la sugerida.
+     */
+    public function cajaDeEfectivo(array $datos, User $user, ?int $sucursalId): ?Caja
+    {
+        if ($datos['metodo_pago'] !== 'efectivo') {
+            return null;
+        }
+        $elegida = array_key_exists('caja_id', $datos);
+        $id = $elegida ? $datos['caja_id'] : $this->cajaSugerida($user, $sucursalId)?->id;
+
+        $caja = $id ? Caja::whereKey($id)->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))->lockForUpdate()->first() : null;
+        if ($caja?->estado !== 'abierta') {
+            abort_if($id && $elegida, 422, 'Esa caja ya se cerró. Elige otra opción.');
+
+            return null;
+        }
+
+        return $caja;
+    }
+
     /** @return array<int, float> saldo por id de fondo */
     public function saldos(array $fondoIds): array
     {
@@ -75,21 +99,23 @@ class CajaDineroService
             ->all();
     }
 
-    /** Efectivo que debe haber en la caja de ventas, con lo que entró y salió por movimientos, abonos de clientes y pagos a proveedores. */
+    /** Efectivo que debe haber en la caja de ventas, con lo que entró y salió por movimientos, abonos, anticipos de pedidos y pagos a proveedores. */
     public function resumenCaja(Caja $caja): array
     {
         $sumar = fn (string $columna) => round((float) MovimientoCaja::whereNull('cancelado_at')->where($columna, $caja->id)->sum('monto'), 2);
         $entradas = $sumar('destino_caja_id');
         $salidas  = $sumar('origen_caja_id');
         $abonos   = round((float) Abono::where('caja_id', $caja->id)->sum('monto'), 2);
+        $anticipos = round((float) PedidoPago::where('caja_id', $caja->id)->sum('monto'), 2);
         $pagos    = round((float) PagoProveedor::where('caja_id', $caja->id)->sum('monto'), 2);
 
         return [
             'entradas_movimientos' => $entradas,
             'salidas_movimientos'  => $salidas,
             'abonos_clientes'      => $abonos,
+            'anticipos_pedidos'    => $anticipos,
             'pagos_proveedores'    => $pagos,
-            'efectivo_esperado'    => round((float) $caja->fondo_inicial + (float) $caja->total_efectivo + $entradas + $abonos - $salidas - $pagos, 2),
+            'efectivo_esperado'    => round((float) $caja->fondo_inicial + (float) $caja->total_efectivo + $entradas + $abonos + $anticipos - $salidas - $pagos, 2),
         ];
     }
 

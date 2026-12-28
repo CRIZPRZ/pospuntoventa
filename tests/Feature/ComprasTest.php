@@ -74,6 +74,7 @@ class ComprasTest extends TestCase
 
     public function test_sugiere_segun_lo_vendido_sin_canceladas_y_con_devoluciones(): void
     {
+        $this->cuentasCuadran = false; // fija la existencia a mano
         $this->hace(60);
         $labial = $this->producto('Labial', 100);
         $lento = $this->producto('Lento', 50);

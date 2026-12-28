@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\SuperAdmin\EmpresaController as SuperAdminEmpresaController;
 use App\Http\Controllers\Api\SuperAdmin\PlanController as SuperAdminPlanController;
+use App\Http\Controllers\Api\SuperAdmin\RevisionCuentasController;
 use App\Http\Controllers\Api\SuperAdmin\ConfigFiscalController as SuperAdminConfigFiscalController;
 use App\Http\Controllers\Api\SuscripcionFacturaController;
 use App\Http\Controllers\Api\BillingController;
@@ -98,31 +99,36 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     });
     // Surtir stock: 'registrar entradas' O 'gestionar productos' (se valida en el controlador).
     Route::post('productos/{producto}/agregar-stock', [ProductoController::class, 'agregarStock']);
-    Route::post('inventario/entradas', [InventarioController::class, 'registrarEntrada']);
-    // Ajuste rápido de existencia desde el kardex ('gestionar productos', validado en el controlador)
-    Route::post('inventario/ajuste', [InventarioController::class, 'ajustar']);
-    // Surtir desde la foto del ticket del proveedor (lectura con IA + revisión).
-    Route::post('inventario/ticket/leer', [\App\Http\Controllers\Api\TicketCompraController::class, 'leer'])->middleware('throttle:ticket-ia');
-    Route::post('inventario/ticket/confirmar', [\App\Http\Controllers\Api\TicketCompraController::class, 'confirmar']);
+    // Submódulo Inventario. El historial de un producto y los negados quedan fuera: se usan desde Productos y el POS.
+    Route::middleware('module:inventario')->group(function () {
+        Route::post('inventario/entradas', [InventarioController::class, 'registrarEntrada']);
+        // Ajuste rápido de existencia desde el kardex ('gestionar productos', validado en el controlador)
+        Route::post('inventario/ajuste', [InventarioController::class, 'ajustar']);
+        // Surtir desde la foto del ticket del proveedor (lectura con IA + revisión).
+        Route::post('inventario/ticket/leer', [\App\Http\Controllers\Api\TicketCompraController::class, 'leer'])->middleware('throttle:ticket-ia');
+        Route::post('inventario/ticket/confirmar', [\App\Http\Controllers\Api\TicketCompraController::class, 'confirmar']);
 
-    // Qué comprar, pedidos a proveedores y mercancía estancada (permisos en el controlador)
-    Route::get('inventario/compras', [ComprasController::class, 'sugerencia']);
+        // Qué comprar, pedidos a proveedores y mercancía estancada (permisos en el controlador)
+        Route::get('inventario/compras', [ComprasController::class, 'sugerencia']);
+        Route::get('inventario/estancada', [ComprasController::class, 'estancada']);
+        Route::get('inventario/pedidos-proveedor', [ComprasController::class, 'pedidos']);
+        Route::post('inventario/pedidos-proveedor', [ComprasController::class, 'guardarPedido']);
+        Route::post('inventario/pedidos-proveedor/{pedido}/recibir', [ComprasController::class, 'recibir'])->whereNumber('pedido');
+        Route::post('inventario/pedidos-proveedor/{pedido}/cancelar', [ComprasController::class, 'cancelar'])->whereNumber('pedido');
+    });
+
+    // Productos negados: se anotan desde el POS
     Route::get('inventario/negados', [ComprasController::class, 'negados']);
     Route::post('inventario/negados', [ComprasController::class, 'anotarNegado']);
     Route::post('inventario/negados/{negado}/quitar', [ComprasController::class, 'quitarNegado'])->whereNumber('negado');
-    Route::get('inventario/estancada', [ComprasController::class, 'estancada']);
-    Route::get('inventario/pedidos-proveedor', [ComprasController::class, 'pedidos']);
-    Route::post('inventario/pedidos-proveedor', [ComprasController::class, 'guardarPedido']);
-    Route::post('inventario/pedidos-proveedor/{pedido}/recibir', [ComprasController::class, 'recibir'])->whereNumber('pedido');
-    Route::post('inventario/pedidos-proveedor/{pedido}/cancelar', [ComprasController::class, 'cancelar'])->whereNumber('pedido');
 
     // Kardex
     Route::middleware('can:ver inventario')->group(function () {
-        Route::get('inventario/movimientos', [InventarioController::class, 'movimientos']);
+        Route::get('inventario/movimientos', [InventarioController::class, 'movimientos'])->middleware('module:inventario');
         Route::get('inventario/productos/{producto}/kardex', [InventarioController::class, 'kardexProducto'])->withTrashed();
         Route::get('inventario/productos/{producto}/cambios', [InventarioController::class, 'cambiosProducto'])->whereNumber('producto');
-        Route::get('inventario/entradas', [InventarioController::class, 'entradas']);
-        Route::get('inventario/entradas/{entrada}', [InventarioController::class, 'entrada']);
+        Route::get('inventario/entradas', [InventarioController::class, 'entradas'])->middleware('module:inventario');
+        Route::get('inventario/entradas/{entrada}', [InventarioController::class, 'entrada'])->middleware('module:inventario');
     });
 
     Route::middleware('can:gestionar productos')->group(function () {
@@ -158,12 +164,12 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     Route::get('primeros-pasos', PrimerosPasosController::class);
 
     // Reparto de lo vendido entre deudas, gastos fijos y ahorro (solo registro, no mueve caja)
-    Route::middleware('can:ver reparto')->group(function () {
+    Route::middleware(['can:ver reparto', 'module:reparto'])->group(function () {
         Route::get('reparto/apartados', [RepartoDineroController::class, 'apartados']);
         Route::get('reparto/sugerencia', [RepartoDineroController::class, 'sugerencia']);
         Route::get('reparto/repartos', [RepartoDineroController::class, 'index']);
     });
-    Route::middleware('can:gestionar reparto')->group(function () {
+    Route::middleware(['can:gestionar reparto', 'module:reparto'])->group(function () {
         Route::post('reparto/apartados', [RepartoDineroController::class, 'guardarApartado']);
         Route::put('reparto/apartados/{apartado}', [RepartoDineroController::class, 'guardarApartado']);
         Route::delete('reparto/apartados/{apartado}', [RepartoDineroController::class, 'borrarApartado']);
@@ -173,7 +179,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
 
     // Promociones: el POS las lee sin permiso (las necesita el cajero)
     Route::get('promociones/pos', [PromocionController::class, 'pos']);
-    Route::middleware('can:gestionar promociones')->group(function () {
+    Route::middleware(['can:gestionar promociones', 'module:promociones'])->group(function () {
         Route::get('promociones', [PromocionController::class, 'index']);
         Route::post('promociones', [PromocionController::class, 'store']);
         Route::put('promociones/{promocion}', [PromocionController::class, 'update']);
@@ -186,7 +192,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::get('marcas', [MarcaController::class, 'index']);
         Route::get('marcas/{marca}', [MarcaController::class, 'show']);
     });
-    Route::middleware('can:gestionar marcas')->group(function () {
+    Route::middleware(['can:gestionar marcas', 'module:marcas'])->group(function () {
         Route::post('marcas', [MarcaController::class, 'store']);
         Route::put('marcas/{marca}', [MarcaController::class, 'update']);
         Route::delete('marcas/{marca}', [MarcaController::class, 'destroy']);
@@ -366,6 +372,7 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     });
 
     // Pedidos
+    Route::get('pedidos/cajas', [PedidoController::class, 'cajas'])->middleware('can:gestionar pedidos'); // antes de pedidos/{pedido}
     Route::middleware('can:ver pedidos')->group(function () {
         Route::get('pedidos', [PedidoController::class, 'index']);
         Route::get('pedidos/{pedido}', [PedidoController::class, 'show']);
@@ -375,6 +382,8 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
         Route::put('pedidos/{pedido}', [PedidoController::class, 'update']);
         Route::patch('pedidos/{pedido}/status', [PedidoController::class, 'cambiarStatus']);
         Route::delete('pedidos/{pedido}', [PedidoController::class, 'destroy']);
+        Route::post('pedidos/{pedido}/pagos', [PedidoController::class, 'pagar']);
+        Route::post('pedidos/{pedido}/entregar', [PedidoController::class, 'entregar']);
         Route::post('pedidos/{pedido}/enviar', [PedidoController::class, 'enviar']);
         Route::post('pedidos/{pedido}/recordar', [PedidoController::class, 'recordar']);
         Route::post('pedidos/{pedido}/enviar-whatsapp', [PedidoController::class, 'enviarWhatsApp'])
@@ -523,6 +532,8 @@ Route::middleware(['auth:sanctum', 'superadmin'])->prefix('superadmin')->group(f
     Route::put('empresas/{empresa}/license', [SuperAdminEmpresaController::class, 'updateLicense']);
     Route::post('empresas/{empresa}/license/devices/{deviceUuid}/revoke', [SuperAdminEmpresaController::class, 'revokeLicenseDevice']);
     Route::post('empresas/{empresa}/license/send-installer', [SuperAdminEmpresaController::class, 'sendInstallerEmail']);
+    Route::get('revision-cuentas', [RevisionCuentasController::class, 'show']);
+    Route::post('revision-cuentas', [RevisionCuentasController::class, 'store'])->middleware('throttle:10,1');
     Route::get('desktop-releases', [DesktopReleaseController::class, 'index']);
     Route::post('desktop-releases', [DesktopReleaseController::class, 'store'])->middleware('throttle:10,1');
     Route::post('desktop-releases/subir', [DesktopReleaseController::class, 'subir']);

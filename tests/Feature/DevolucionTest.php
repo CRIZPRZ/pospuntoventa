@@ -198,10 +198,11 @@ class DevolucionTest extends TestCase
         $this->assertEquals(200, $this->cliente->fresh()->saldo_credito);
         $this->assertEquals(200, $this->caja->fresh()->total_credito);
         $this->assertSame(8, $this->blusa->fresh()->stock);
-        $this->artisan('clientes:revisar-deudas')->expectsOutputToContain('cuadran')->assertSuccessful();
+        $this->artisan('cuentas:revisar')->expectsOutputToContain('Todo cuadra')->assertSuccessful();
 
+        $this->cuentasCuadran = false;
         $this->cliente->fresh()->update(['saldo_credito' => 500]); // como quedaban antes
-        $this->artisan('clientes:revisar-deudas')->expectsOutputToContain($a->folio)->assertSuccessful();
+        $this->artisan('cuentas:revisar')->expectsOutputToContain('Deuda de Ana')->assertSuccessful();
     }
 
     public function test_si_ya_abono_no_se_cancela_y_la_devolucion_le_regresa_su_dinero(): void
@@ -222,6 +223,7 @@ class DevolucionTest extends TestCase
 
     public function test_reglas_de_dinero_stock_y_factura(): void
     {
+        $this->cuentasCuadran = false; // cambia el efectivo de la caja a mano
         $tarjeta = $this->vender(['tipo_pago' => 'tarjeta'], 2);
         $this->devolver($tarjeta, 1, ['metodo' => 'tarjeta'], ['regresar_stock' => false])->assertCreated();
         $this->assertSame(8, $this->blusa->fresh()->stock); // pieza dañada: no regresa
@@ -257,10 +259,10 @@ class DevolucionTest extends TestCase
 
         $hoy = Fechas::hoy();
         $pago = fn ($f = []) => app(ReportesController::class)->general(Request::create('/x', 'GET', $f + ['fecha_inicio' => $hoy, 'fecha_fin' => $hoy]))->getData(true)['por_pago'];
-        $this->assertEquals(['efectivo' => 350.5, 'tarjeta' => 149.5, 'credito' => 0], $pago());
+        $this->assertEquals(['efectivo' => 350.5, 'tarjeta' => 149.5, 'credito' => 0, 'anticipo' => 0], $pago());
         $marca = \App\Models\Marca::create(['empresa_id' => $venta->empresa_id, 'nombre' => 'M']);
         $this->blusa->update(['marca_id' => $marca->id]);
-        $this->assertEquals(['efectivo' => 350.5, 'tarjeta' => 149.5, 'credito' => 0], $pago(['marca_id' => $marca->id]));
+        $this->assertEquals(['efectivo' => 350.5, 'tarjeta' => 149.5, 'credito' => 0, 'anticipo' => 0], $pago(['marca_id' => $marca->id]));
 
         $forma = new \ReflectionMethod(FacturacionController::class, 'buildNormalizedInvoice');
         $this->assertSame('01', $forma->invoke(app(FacturacionController::class), $venta->fresh()->load('items.producto', 'cliente'), [], [])['forma_pago']);

@@ -337,6 +337,7 @@ class CajaController extends Controller
             'entradas'         => $resumen['entradas_movimientos'],
             'salidas'          => round($resumen['salidas_movimientos'] - $guardado, 2),
             'abonos_clientes'  => $resumen['abonos_clientes'],
+            'anticipos_pedidos' => $resumen['anticipos_pedidos'],
             'pagos_proveedores' => $resumen['pagos_proveedores'],
             // Ventas que cambiaron ya cerrado el turno (p. ej. una cancelación).
             'cambios_despues'  => round($esperado - $resumen['efectivo_esperado'], 2),

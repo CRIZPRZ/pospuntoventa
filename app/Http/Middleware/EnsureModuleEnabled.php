@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\Empresa;
 use App\Models\EmpresaModulo;
 use Closure;
 use Illuminate\Http\Request;
@@ -13,12 +14,13 @@ class EnsureModuleEnabled
     {
         $empresaId = app()->bound('tenant_id') ? (int) app('tenant_id') : 0;
 
-        $enabled = $empresaId > 0
-            && EmpresaModulo::query()
-                ->where('empresa_id', $empresaId)
-                ->where('modulo_key', $module)
-                ->where('activo', true)
-                ->exists();
+        $activo = EmpresaModulo::query()
+            ->where('empresa_id', $empresaId)
+            ->where('modulo_key', $module)
+            ->value('activo');
+
+        // Un submódulo sin fila está prendido; un módulo sin fila, apagado.
+        $enabled = $empresaId > 0 && ($activo ?? isset(Empresa::SUBMODULOS[$module]));
 
         if (! $enabled) {
             return response()->json([

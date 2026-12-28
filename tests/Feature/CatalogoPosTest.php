@@ -16,6 +16,8 @@ class CatalogoPosTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected bool $cuentasCuadran = false; // pone saldos y existencias a mano
+
     private Empresa $empresa;
 
     protected function setUp(): void

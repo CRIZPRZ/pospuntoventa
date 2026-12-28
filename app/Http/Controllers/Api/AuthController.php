@@ -105,7 +105,7 @@ class AuthController extends Controller
             ->get();
 
         $modulos = $user->empresa
-            ? $user->empresa->modulos()->where('activo', true)->pluck('modulo_key')
+            ? $user->empresa->modulosActivos()
             : [];
 
         return array_merge($user->toArray(), [

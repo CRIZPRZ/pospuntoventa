@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\Abono;
-use App\Models\Caja;
 use App\Models\Venta;
 use App\Models\Cliente;
 use App\Http\Controllers\Controller;
@@ -77,7 +76,7 @@ class AbonoController extends Controller
                 }
             }
 
-            $caja = $this->cajaDestino($data['metodo_pago'], $request);
+            $caja = $this->dinero->cajaDeEfectivo($data, $request->user(), $this->sucursalId());
 
             $abono = Abono::create([
                 'venta_id' => $data['venta_id'] ?? null,
@@ -97,29 +96,6 @@ class AbonoController extends Controller
         });
 
         return response()->json($result, 201);
-    }
-
-    /**
-     * Caja a la que entra el efectivo, para sumarlo a lo que debe haber. `caja_id` en la petición: id = entró a
-     * esa caja; null = no entró a la caja. Si no viene (app de escritorio anterior) se usa la sugerida.
-     */
-    private function cajaDestino(string $metodo, Request $request): ?Caja
-    {
-        if ($metodo !== 'efectivo') {
-            return null;
-        }
-        $elegida = $request->exists('caja_id');
-        $id = $elegida ? $request->input('caja_id') : $this->dinero->cajaSugerida($request->user(), $this->sucursalId())?->id;
-
-        // Bloqueada: el abono no puede entrar mientras se está cerrando ese turno.
-        $caja = $id ? $this->applySucursalScope(Caja::whereKey($id))->lockForUpdate()->first() : null;
-        if ($caja?->estado !== 'abierta') {
-            abort_if($id && $elegida, 422, 'Esa caja ya se cerró. Elige otra o "No entró a la caja".');
-
-            return null;
-        }
-
-        return $caja;
     }
 
     public function resumen(Cliente $cliente)

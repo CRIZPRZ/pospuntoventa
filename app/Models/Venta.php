@@ -8,6 +8,7 @@ use Illuminate\Support\Str;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use App\Models\Empresa;
 
 class Venta extends Model
@@ -94,6 +95,24 @@ class Venta extends Model
     public function cliente(): BelongsTo
     {
         return $this->belongsTo(Cliente::class);
+    }
+
+    /** Pedido que se entregó con esta venta (ver PedidoEntregaService). */
+    public function pedido(): HasOne
+    {
+        return $this->hasOne(Pedido::class);
+    }
+
+    /** Método con mayor monto: el SAT pide uno solo. La venta de un pedido se pagó con lo que se cobró en él. */
+    public function metodoPrincipal(): string
+    {
+        [$pagos, $columna] = match ($this->tipo_pago) {
+            'mixto'    => [$this->pagos(), 'metodo'],
+            'anticipo' => [$this->pedido?->pagos(), 'metodo_pago'],
+            default    => [null, null],
+        };
+
+        return $columna ? ($pagos?->selectRaw("{$columna} as m, SUM(monto) as total")->groupBy($columna)->orderByDesc('total')->value('m') ?? 'efectivo') : $this->tipo_pago;
     }
 
     /** Devoluciones de esta venta (ventas en negativo). */

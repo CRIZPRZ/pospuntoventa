@@ -49,6 +49,11 @@ class PromocionController extends Controller
      */
     public function pos(Request $request)
     {
+        // Apagado desde superadmin: el POS deja de aplicarlas, también en las apps ya instaladas.
+        if (\App\Models\EmpresaModulo::where('empresa_id', app('tenant_id'))->where('modulo_key', 'promociones')->where('activo', false)->exists()) {
+            return response()->json([]);
+        }
+
         return response()->json($this->applySucursalScope(Promocion::query())->where('activo', true)
             ->when(! $request->boolean('compra_minima'), fn ($q) => $q->where('tipo', '!=', 'compra_minima'))
             ->where(fn ($q) => $q->whereNull('fecha_fin')->orWhere('fecha_fin', '>=', now(Fechas::tz())->subYear()->toDateString()))

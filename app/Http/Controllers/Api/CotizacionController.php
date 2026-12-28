@@ -88,6 +88,7 @@ class CotizacionController extends Controller
             'notas'            => $data['notas'] ?? null,
         ]);
 
+        ksort($data['items']); // validate() pone primero los renglones con producto
         foreach ($data['items'] as $itemData) {
             $descItem = $itemData['descuento'] ?? 0;
             $subtotal = CotizacionItem::calcularSubtotal(
@@ -180,6 +181,7 @@ class CotizacionController extends Controller
 
         if (!empty($data['items'])) {
             $cotizacion->items()->delete();
+            ksort($data['items']);
             foreach ($data['items'] as $itemData) {
                 $descItem = $itemData['descuento'] ?? 0;
                 $subtotal = CotizacionItem::calcularSubtotal(
@@ -280,6 +282,7 @@ class CotizacionController extends Controller
             'cliente_id'     => $cotizacion->cliente_id,
             'nombre_cliente' => $cotizacion->cliente?->nombre ?? $cotizacion->nombre_cliente,
             'email_cliente'  => $cotizacion->email_cliente ?? $cotizacion->cliente?->email,
+            'telefono_cliente' => $cotizacion->telefono_cliente ?: $cotizacion->cliente?->telefono,
             'vendedor_id'    => $cotizacion->vendedor_id ?? auth()->id(),
             'fecha'          => Fechas::hoy(),
             'fecha_entrega'  => $data['fecha_entrega'] ?? null,

@@ -49,7 +49,19 @@ class Empresa extends Model
      * de plan, PlanesSeeder, billing:audit-production) no los tocan; si no, lo que el
      * superadmin apaga se reactivaría solo en el siguiente cobro.
      */
-    public const MODULOS_POR_EMPRESA = ['puntos_lealtad'];
+    public const MODULOS_POR_EMPRESA = ['puntos_lealtad', 'inventario', 'marcas', 'promociones', 'reparto'];
+
+    /**
+     * Pantallas que viven dentro de otro módulo (submódulo => módulo del que depende).
+     * Vienen prendidas: solo se apagan si el superadmin las apaga (fila con activo = false),
+     * así que agregar una aquí no necesita migración. Todas van también en MODULOS_POR_EMPRESA.
+     */
+    public const SUBMODULOS = [
+        'inventario'  => 'productos',
+        'marcas'      => 'categorias',
+        'promociones' => 'productos',
+        'reparto'     => 'reportes',
+    ];
 
     public function modulos(): HasMany
     {
@@ -64,7 +76,7 @@ class Empresa extends Model
 
     public function tieneModulo(string $key): bool
     {
-        return $this->modulos()->where('modulo_key', $key)->where('activo', true)->exists();
+        return in_array($key, $this->modulosActivos(), true);
     }
 
     public function plan(): BelongsTo
@@ -79,7 +91,26 @@ class Empresa extends Model
 
     public function modulosActivos(): array
     {
-        return $this->modulos()->where('activo', true)->pluck('modulo_key')->toArray();
+        return self::activosDe($this->modulos()->get(['modulo_key', 'activo']));
+    }
+
+    /** Módulos prendidos más los submódulos que nadie apagó y cuyo módulo está prendido. */
+    public static function activosDe(iterable $filas): array
+    {
+        $estado = collect($filas)->pluck('activo', 'modulo_key');
+        $activos = $estado->filter()->keys()->reject(fn ($key) => isset(self::SUBMODULOS[$key]));
+        $sub = collect(self::SUBMODULOS)
+            ->filter(fn ($padre, $key) => $activos->contains($padre) && ($estado[$key] ?? true))->keys();
+
+        return $activos->concat($sub)->values()->all();
+    }
+
+    /** Deja prendidos solo los elegidos. Un submódulo que no viene se apaga a propósito. */
+    public function guardarModulos(array $elegidos): void
+    {
+        foreach (array_unique([...$elegidos, ...array_keys(self::SUBMODULOS)]) as $key) {
+            $this->modulos()->create(['modulo_key' => $key, 'activo' => in_array($key, $elegidos, true)]);
+        }
     }
 
     public function trialVigente(): bool

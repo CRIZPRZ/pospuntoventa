@@ -138,12 +138,13 @@ class KardexInventarioTest extends TestCase
         $cambios()->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.user.name', 'Ana')
             ->assertJsonPath('data.0.origen', 'Edición de producto')
-            ->assertJsonPath('data.0.movimiento_id', null)
-            ->assertJsonPath('data.0.cambios', [
-                ['campo' => 'Nombre', 'antes' => 'Labial', 'despues' => 'Labial mate'],
-                ['campo' => 'Precio de venta', 'antes' => '$40.00', 'despues' => '$45.50'],
-                ['campo' => 'Categoría', 'antes' => null, 'despues' => 'Labios'],
-            ]);
+            ->assertJsonPath('data.0.movimiento_id', null);
+        // Sin comparar el orden de las llaves: MySQL las reacomoda al guardar JSON.
+        $this->assertEquals([
+            ['campo' => 'Nombre', 'antes' => 'Labial', 'despues' => 'Labial mate'],
+            ['campo' => 'Precio de venta', 'antes' => '$40.00', 'despues' => '$45.50'],
+            ['campo' => 'Categoría', 'antes' => null, 'despues' => 'Labios'],
+        ], $cambios()->json('data.0.cambios'));
 
         // Existencia y precio en el mismo guardado: el movimiento del kardex trae el otro cambio.
         $this->putJson($url, ['nombre' => 'Labial mate', 'precio' => 50, 'stock' => 8, 'motivo_stock' => 'Merma'])->assertOk();
@@ -154,7 +155,7 @@ class KardexInventarioTest extends TestCase
 
         // Surtir con costo nuevo también lo liga a la entrada.
         app(\App\Services\InventarioService::class)->registrarEntrada([['producto_id' => $this->a->id, 'cantidad' => 5, 'costo_unitario' => 22]], null, null, true, $this->user->id);
-        $this->assertSame([['campo' => 'Precio de compra', 'antes' => '$20.00', 'despues' => '$22.00']], $this->movs($this->a)->last()->cambios()->first()->cambios);
+        $this->assertEquals([['campo' => 'Precio de compra', 'antes' => '$20.00', 'despues' => '$22.00']], $this->movs($this->a)->last()->cambios()->first()->cambios);
 
         // Eliminarlo queda anotado y el historial se sigue viendo; otro negocio no lo ve.
         $this->deleteJson($url)->assertOk();

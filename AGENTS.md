@@ -484,7 +484,7 @@ php artisan migrate --force
 ## Marcas de producto (2026-12-18)
 - Catálogo `marcas` igual a `categorias` (modelo `Marca`, scope por tenant, `MarcaController` CRUD en `/api/marcas`, permisos `ver marcas`/`gestionar marcas`). `productos.marca_id` nullable con `nullOnDelete`: borrar una marca deja sus productos sin marca.
 - La migración `2026_12_18_000001_create_marcas_table` crea los permisos y los da a los roles `admin` y a los roles que ya tenían `ver/gestionar categorias`.
-- **No es módulo de plan**: el frontend lo muestra con el módulo `categorias`. No agregarlo a `PlanesSeeder`, `modulosDefault()` ni `MODULOS_TRIAL`.
+- **No es módulo de plan**: es submódulo de `categorias` (`Empresa::SUBMODULOS`). No agregarlo a `PlanesSeeder`, `modulosDefault()` ni `MODULOS_TRIAL`.
 - Producto acepta `marca_id` o `marca` (nombre → se busca o se crea). Importar Excel: columna `marca`; si el archivo no la trae no se borra la marca existente. Ticket con IA: Gemini lee la marca, `emparejar` devuelve `marca {id|null, nombre}` y `confirmar` acepta `nuevo.marca_id`/`nuevo.marca`. Importar desde ML toma el atributo `BRAND`; publicar en ML usa la marca del producto si no se manda `BRAND`.
 - Filtros `marca_id` en `GET /productos` (también `marca` por nombre y búsqueda `q`), kardex (`/inventario/movimientos`, que también acepta `categoria_id`) y reportes (`general`, `ventas-por-dia`, `productos-top`; se combinan con `categoria_id`). `GET /api/reportes/marcas` agrupa ventas por marca.
 - Test: `tests/Feature/MarcasTest.php`.
@@ -582,7 +582,7 @@ php artisan migrate --force
 - Base = todo lo vendido (decisión del dueño), no la ganancia. `RepartoDineroService::sugerir()`: en orden de prioridad cada apartado pide su % de lo vendido o su monto fijo; una deuda nunca pide más de lo que le falta; si ya no alcanza recibe lo que queda (`corto`). Sobrante = "libre". El usuario ajusta montos antes de confirmar.
 - Lo pagado/juntado NO se guarda: se suma de `reparto_dinero_items` (`apartados()` → `acumulado`, `falta`, `liquidada`, `repartos_faltan` al ritmo promedio). Borrar un reparto regresa lo que se le dio a cada deuda. Un apartado con repartos no se borra: se desactiva.
 - `registrar()` bloquea los repartos de la sucursal, rechaza fechas que se cruzan con otro reparto, montos que sumen más de lo vendido y abonos mayores a lo que falta de una deuda.
-- Rutas: `can:ver reparto` → `GET /reparto/apartados|sugerencia|repartos`; `can:gestionar reparto` → `POST/PUT/DELETE /reparto/apartados`, `POST/DELETE /reparto/repartos`. Permisos nuevos dados a los roles `admin` en la migración `2026_12_20_000005`; los demás roles los asigna el dueño en Roles. No es módulo de plan: el frontend lo muestra con el módulo `reportes`.
+- Rutas: `can:ver reparto` → `GET /reparto/apartados|sugerencia|repartos`; `can:gestionar reparto` → `POST/PUT/DELETE /reparto/apartados`, `POST/DELETE /reparto/repartos`. Permisos nuevos dados a los roles `admin` en la migración `2026_12_20_000005`; los demás roles los asigna el dueño en Roles. No es módulo de plan: es submódulo de `reportes` (`Empresa::SUBMODULOS`).
 - Test: `tests/Feature/RepartoDineroTest.php`.
 - Reportes: `GET /api/reportes/general` devuelve `meta` (`MetaVentaService::periodo()`) del periodo consultado: semanal si son 7 días, si no diaria × días, o semanal proporcional si solo hay semanal. `null` con filtro de categoría/marca, con otra sucursal o sin metas.
 - **Lo más vendido (2026-12-21)**: `GET /api/reportes/estrellas?fecha_inicio&fecha_fin&sucursal_id` (permiso `ver reportes` **o** `ver dashboard`, validado en `ReportesController::estrellas`; ruta fuera del grupo `can:ver reportes`). Devuelve `producto_piezas`, `producto_ingreso`, `categoria` y `marca` estrella (por dinero, con la categoría/marca ACTUAL del producto) con `porcentaje` del total de partidas, o `null`. Test en `ReportesCategoriaTest`.
@@ -653,7 +653,7 @@ php artisan migrate --force
 - **El cálculo está solo en el frontend** (`utils/promociones.js`) para que funcione sin conexión. La venta manda el ahorro dentro de `items.*.descuento` y cuál se usó en `items.*.promocion_id`; se guarda con el nombre (`venta_items.promocion`), que sigue si se borra la promoción. Un id que ya no existe o es de otro negocio se ignora, no rechaza la venta.
 - Reglas (decisión del dueño): no se suman con mayoreo ni con descuento a mano, se cobra lo más barato; en un 3x2 se regalan las piezas más baratas y se pueden combinar productos; cada pieza entra en una sola promoción. No aplican a venta libre, precio escrito a mano, cotizaciones ni pedidos. En ventas de días anteriores cuenta la fecha de la venta.
 - El ahorro se reparte entre las piezas del grupo según su precio: al devolver una se regresa lo que se pagó por ella. No se recalcula la promoción con las piezas que se quedan.
-- `GET /api/promociones/pos` solo pide sesión (la necesita el cajero). Lo demás, permiso `gestionar promociones` (la migración lo da a `admin` y a quien tenía `gestionar productos`). No es módulo de plan: va con `productos`.
+- `GET /api/promociones/pos` solo pide sesión (la necesita el cajero). Lo demás, permiso `gestionar promociones` (la migración lo da a `admin` y a quien tenía `gestionar productos`). No es módulo de plan: es submódulo de `productos` (`Empresa::SUBMODULOS`).
 - **Bug resuelto: el subtotal de los tickets no cuadraba con descuento**: `ventas.subtotal` ya trae restados los descuentos de línea, y el ticket decía "Subtotal 90, Descuento −10, Total 90". Los tickets muestran `total + descuento − impuesto`. No usar `venta.subtotal` como "antes de descuento".
 - **Por monto de compra (2026-12-23)**: tipo `compra_minima`: desde `minimo` pesos, `porcentaje` o `monto` fijo (uno de los dos; el monto, una vez por venta). El mínimo se compara con lo que pagaría el cliente por las piezas a las que aplica, sin contar las que ya usaron otra promoción. Se prueba tomando toda la venta y dejándola al final, y se cobra lo más barato. Se puede tener varias (desde $500, desde $1,000).
 - **Un tipo nuevo de promoción rompe el POS de las apps de Windows ya instaladas**: `GET /promociones/pos` solo manda `compra_minima` si se pide con `?compra_minima=1` (las 1.0.11 y anteriores no la reciben). Hacer lo mismo con cualquier tipo futuro.
@@ -787,5 +787,47 @@ php artisan migrate --force
 - **Bug resuelto**: `VentaController@cancelar` no tocaba `clientes.saldo_credito` y el cliente seguía debiendo una venta cancelada. Ahora `deudaPorQuitar()` resta lo que quedó a crédito.
 - Si el cliente ya abonó, aunque sea en parte, responde 422 y pide usar "Devolver productos", que baja lo que falta y regresa el resto. Se considera abonada si la venta tiene abonos propios o si el cliente debe menos que esa venta (los abonos de la pantalla son al cliente, sin `venta_id`). Se revisa antes de cancelar el CFDI.
 - La venta se bloquea al cancelar: dos clics no regresan dos veces existencias ni deuda.
-- `php artisan clientes:revisar-deudas` (solo lectura) lista a los clientes cuya deuda no cuadra por ventas canceladas antes de este arreglo. No corrige nada.
+- Las deudas que no cuadren por ventas canceladas antes de este arreglo salen en `php artisan cuentas:revisar`.
 - Test: `DevolucionTest`.
+
+## Revisión nocturna de cuentas (2026-12-26)
+- `php artisan cuentas:revisar` (solo lee, nunca corrige) compara lo guardado contra lo que lo originó: deuda de clientes, pagos de cada venta, totales de caja, existencias contra kardex, ventas canceladas y sus facturas. Lógica en `RevisionCuentasService`. Reemplaza a `clientes:revisar-deudas`.
+- Corre a las 3:00 am (hora del negocio) con `--avisar`: guarda el resultado en `superadmin_config` y manda correo a los superadmins solo por lo nuevo. Se ve en superadmin → Revisión (`GET /api/superadmin/revision-cuentas`; `POST` revisa al momento sin guardar ni avisar).
+- **Un total nuevo que se guarde en la BD necesita su comparación en `RevisionCuentasService`.**
+- `tests/TestCase.php` hace esta revisión al terminar CADA test: si una operación deja algo sin cuadrar, el test falla. `$cuentasCuadran = false` solo si el test inventa datos a mano, nunca para tapar una falla.
+- `scripts/test-mysql.sh` corre todos los tests en MySQL, en bases aparte (`ventas_pruebas_N`) con un usuario que no puede tocar otras. SQLite no revisa tipos de columna: correrlo antes de subir cambios de BD.
+- **Bug resuelto**: `ventas.cfdi_status` era un enum con solo `timbrado` y `cancelado`, y MySQL rechazaba `en_proceso`, `cancellation_requested` y `error`: la factura se hacía o se cancelaba en el PAC y la venta no se podía actualizar. Ahora es texto (migración `2026_12_26_000004`). No usar enum para estados.
+- Test: `tests/Feature/RevisionCuentasTest.php`.
+
+## Submódulos por negocio (2026-12-26)
+- El superadmin prende o apaga por negocio también Inventario, Marcas, Promociones y Reparto de dinero. Antes iban pegados a otro módulo y no se podían quitar solos.
+- `Empresa::SUBMODULOS` (submódulo => módulo del que depende). Vienen prendidos: solo se apagan con una fila `activo = false` en `empresa_modulos`, así que uno nuevo no necesita migración. Apagar el módulo apaga sus submódulos. Los planes no los tocan (`MODULOS_POR_EMPRESA`).
+- Para saber qué tiene un negocio usar `modulosActivos()` / `tieneModulo()`, no leer `empresa_modulos` directo: ahí no están los submódulos que nadie ha tocado.
+- **Una pantalla nueva del menú lleva su propia clave**: `SUBMODULOS` + `MODULOS_POR_EMPRESA`, rutas con `module:clave` y, en el frontend, `Sidebar`, `App.jsx`, `Roles.jsx` y `GRUPOS_MODULOS`. No reutilizar la clave de otra pantalla.
+- Promociones apagadas: `GET /promociones/pos` responde `[]` y el POS deja de aplicarlas, también en las apps de Windows ya instaladas (ahí el menú las sigue mostrando hasta actualizar, pero el servidor las rechaza).
+- Inventario apagado no quita agregar existencias desde el POS, los negados ni el historial de un producto. Marcas apagadas: no se crean ni editan, pero leerlas sigue permitido y los productos conservan la suya.
+- Test: `tests/Feature/SubmodulosTest.php`.
+
+## Pedidos: teléfono y anticipo (2026-12-27)
+- `pedidos.telefono_cliente`: se copia del cliente o de la cotización y es el que usan los envíos por WhatsApp si no se escribe otro.
+- Tabla `pedido_pagos` = lo que el cliente ha dejado a cuenta. Una devolución es un renglón en negativo; no se guarda ningún total: `Pedido::montoPagado()` lo suma y las respuestas traen `pagado` y `pagos`.
+- `POST /pedidos` acepta `anticipo: {monto, metodo_pago, caja_id?}`. Después: `POST /pedidos/{id}/pagos {monto, metodo_pago, caja_id?, devolver?}`. Cajas para elegir: `GET /pedidos/cajas`. Todo con `gestionar pedidos`.
+- El efectivo entra o sale de la caja igual que un abono (`caja_id`: id | null = no pasó por la caja | ausente = la sugerida). La regla vive en `CajaDineroService::cajaDeEfectivo()`, compartida con abonos. `resumenCaja()` trae `anticipos_pedidos`. En los cortes, `pagos_clientes` = abonos + anticipos.
+- No se cobra más que el total, no se edita el pedido por debajo de lo pagado y no se elimina si tiene dinero del cliente. Cancelar sí se permite: el dinero se queda hasta usar "Devolver".
+- **Un pedido es venta hasta que se entrega** (ver "Pedidos: entregar, Listo y lista por fecha"). Mientras tanto no descuenta existencias ni sale en reportes. No cobrarlo además en el POS: contaría doble.
+- **Bugs resueltos**: el buscador de pedidos no filtraba (la pantalla manda `search` y el servidor leía `q`); un pedido de días pasados no se podía editar, y después de las 6 pm la fecha salía de mañana.
+- Test: `tests/Feature/PedidoAnticipoTest.php`.
+
+## Pedidos: entregar, Listo y lista por fecha (2026-12-27)
+- **Entregar registra la venta** (`POST /pedidos/{id}/entregar`, `PedidoEntregaService`): cuenta en ventas, reportes y meta ese día, baja existencias (solo renglones con `producto_id`) y da puntos. Exige estar pagado completo; `pago` cobra lo que falta en el mismo paso. Sin existencias no cobra ni entrega.
+- El dinero ya entró a la caja al cobrarlo en el pedido. Por eso esa venta va con `caja_id = null` y método `anticipo` (`ventas.tipo_pago`, `pagos.metodo`). **Todo total por método de pago debe incluir `anticipo` en su propio renglón** (`pedidos` en cortes, `por_pago.anticipo` en reportes) y nunca sumarlo a efectivo o tarjeta.
+- `pedidos.venta_id` liga los dos. Con venta, el pedido no cambia de estado ni recibe pagos. Cancelar la venta regresa el pedido a `listo` con su dinero; "Devolver productos" funciona como en cualquier venta. Factura: forma de pago con la que más se cobró (`Venta::metodoPrincipal()`).
+- `sin_venta: true` = ya se cobró en el POS: solo cambia el estado, y solo si el pedido no tiene dinero. Elegir `entregado` como estado (apps de Windows anteriores) hace lo mismo si no hay dinero; si lo hay, registra la venta. Los pedidos entregados antes no cambiaron.
+- `PartidasVentaService` prepara y guarda partidas para el POS y los pedidos: un cambio en cómo se vende un producto va ahí.
+- Estado nuevo `listo`. Los estados viven en `Pedido::ESTADOS` y `pages/pedidos/estados.js`. `pedidos.status`, `ventas.tipo_pago` y `pagos.metodo` ya son texto, no enum.
+- WhatsApp: al crear sale "Pedido confirmado", al marcar Listo "está listo para recoger" con lo que resta. Al entregar no se manda nada.
+- `GET /pedidos?vista=por_entregar|hoy|manana|atrasados|todos` ordena por fecha de entrega y trae `conteos`. Sin `vista` (apps anteriores), lo más reciente.
+- **Bug resuelto**: los renglones "Del catálogo" de pedidos y cotizaciones perdían su producto (zod quitaba `producto_id`). Los guardados antes son renglones libres: no bajan existencias.
+- **Bug resuelto**: `validate()` reordena los renglones cuando solo algunos traen `producto_id`; por eso se usa `ksort` antes de guardarlos.
+- **Bug resuelto**: el descuento general se mostraba menor en el detalle, el correo y el PDF del pedido (`subtotal` ya lo trae restado). Usar `Pedido::desglose()`.
+- Test: `tests/Feature/PedidoEntregaTest.php`.

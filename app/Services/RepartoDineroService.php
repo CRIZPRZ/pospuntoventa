@@ -54,6 +54,7 @@ class RepartoDineroService
             'efectivo' => round((float) ($porMetodo['efectivo'] ?? 0), 2),
             'tarjeta'  => round((float) ($porMetodo['tarjeta'] ?? 0), 2),
             'credito'  => round((float) ($porMetodo['credito'] ?? 0), 2),
+            'anticipo' => round((float) ($porMetodo['anticipo'] ?? 0), 2),
         ];
     }
 

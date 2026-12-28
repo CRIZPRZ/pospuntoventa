@@ -95,6 +95,7 @@ class TicketPublicoController extends Controller
                 'sucursal_id'      => $locked->sucursal_id,
                 'cliente_id'       => $locked->cliente_id,
                 'nombre_cliente'   => $locked->nombre_cliente,
+                'telefono_cliente' => $locked->telefono_cliente,
                 'vendedor_id'      => $locked->vendedor_id,
                 'cotizacion_id'    => $locked->id,
                 'fecha'            => Fechas::hoy(),

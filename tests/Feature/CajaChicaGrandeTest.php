@@ -18,6 +18,8 @@ class CajaChicaGrandeTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected bool $cuentasCuadran = false; // pone saldos y existencias a mano
+
     private User $admin;
     private User $cajero;
     private Sucursal $sucursal;

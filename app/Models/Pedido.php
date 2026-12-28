@@ -13,10 +13,16 @@ class Pedido extends Model
 {
     use SoftDeletes;
 
+    /** Estados en orden => texto. */
+    public const ESTADOS = [
+        'pendiente' => 'Pendiente', 'confirmado' => 'Confirmado', 'en_proceso' => 'En proceso', 'listo' => 'Listo',
+        'enviado' => 'Enviado', 'entregado' => 'Entregado', 'cancelado' => 'Cancelado',
+    ];
+
     protected $fillable = [
         'empresa_id', 'sucursal_id', 'folio', 'ticket_token', 'cotizacion_id', 'cliente_id', 'nombre_cliente',
-        'email_cliente', 'vendedor_id', 'fecha', 'fecha_entrega', 'status',
-        'subtotal', 'descuento', 'impuesto_pct', 'total', 'notas',
+        'email_cliente', 'telefono_cliente', 'vendedor_id', 'fecha', 'fecha_entrega', 'status',
+        'subtotal', 'descuento', 'impuesto_pct', 'total', 'notas', 'venta_id',
     ];
 
     protected $casts = [
@@ -80,6 +86,12 @@ class Pedido extends Model
         return $this->belongsTo(Cotizacion::class);
     }
 
+    /** Venta que se registró al entregarlo. */
+    public function venta(): BelongsTo
+    {
+        return $this->belongsTo(Venta::class);
+    }
+
     public function cliente(): BelongsTo
     {
         return $this->belongsTo(Cliente::class);
@@ -93,5 +105,34 @@ class Pedido extends Model
     public function items(): HasMany
     {
         return $this->hasMany(PedidoItem::class);
+    }
+
+    public function pagos(): HasMany
+    {
+        return $this->hasMany(PedidoPago::class);
+    }
+
+    /** Lo que el cliente lleva pagado (anticipos menos devoluciones). */
+    public function montoPagado(): float
+    {
+        return round((float) $this->pagos()->sum('monto'), 2);
+    }
+
+    /** `subtotal` ya trae restado el descuento general: el importe del descuento sale de los renglones. */
+    public function desglose(): array
+    {
+        $bruto = round((float) $this->items->sum('subtotal'), 2);
+        $descuento = round($bruto * (float) $this->descuento / 100, 2);
+
+        return ['bruto' => $bruto, 'descuento' => $descuento, 'impuesto' => round((float) $this->total - $bruto + $descuento, 2)];
+    }
+
+    /** Renglones "Anticipo / Resta" para el correo, el WhatsApp y el PDF. Vacío si no ha dejado nada. */
+    public function renglonesPago(): array
+    {
+        $pagado = $this->montoPagado();
+        $resta = round((float) $this->total - $pagado, 2);
+
+        return $pagado > 0 ? ($resta > 0 ? ['Anticipo' => $pagado, 'Resta' => $resta] : ['Pagado' => $pagado]) : [];
     }
 }

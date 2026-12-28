@@ -149,6 +149,7 @@ class ReportesController extends Controller
             $ventasEfectivo = $porTipo('efectivo');
             $ventasTarjeta  = $porTipo('tarjeta');
             $ventasCredito  = $porTipo('credito');
+            $ventasAnticipo = $porTipo('anticipo');
         } else {
             // Las mixtas se reparten por sus pagos; antes no aparecían en ningún método.
             $mixtas = \App\Models\Pago::whereIntegerInRaw('venta_id', $ventas->where('tipo_pago', 'mixto')->pluck('id'))->get();
@@ -156,6 +157,7 @@ class ReportesController extends Controller
             $ventasEfectivo = $porMetodo('efectivo');
             $ventasTarjeta  = $porMetodo('tarjeta');
             $ventasCredito  = $porMetodo('credito');
+            $ventasAnticipo = $porMetodo('anticipo');
         }
 
         $productos = Producto::where('activo', true)
@@ -234,6 +236,7 @@ class ReportesController extends Controller
                 'efectivo' => (float) $ventasEfectivo,
                 'tarjeta'  => (float) $ventasTarjeta,
                 'credito'  => (float) $ventasCredito,
+                'anticipo' => (float) $ventasAnticipo, // pedidos entregados: se cobraron antes, en el pedido
             ],
             'inventario' => [
                 'valor_costo'        => (float) $valorInventario,

@@ -35,3 +35,6 @@ Schedule::call(function (\App\Services\EvolucionInventarioService $service) {
         rescue(fn () => $service->tomarFoto((int) $empresaId, $ayer));
     }
 })->dailyAt('00:05')->timezone(\App\Support\Fechas::tz())->name('foto-inventario');
+
+// Deudas, pagos, cajas y existencias de todos los negocios: avisa por correo a superadmin si algo nuevo no cuadra.
+Schedule::command('cuentas:revisar --avisar')->dailyAt('03:00')->timezone(\App\Support\Fechas::tz())->withoutOverlapping(60);

@@ -48,7 +48,7 @@ class DevolucionService
             if ($pide !== $quedan && Cantidad::num($pide) === Cantidad::num($quedan)) {
                 $pide = $quedan;
             }
-            abort_if(is_float($pide) && ! Cantidad::esGranel($item->unidad), 422, "{$item->nombre_producto} se devuelve por pieza.");
+            abort_if(is_float($pide) && ! Cantidad::esGranel($item->unidad) && ! is_float($item->cantidad), 422, "{$item->nombre_producto} se devuelve por pieza.");
             abort_if($pide > $quedan, 422, "De {$item->nombre_producto} solo se pueden devolver " . Cantidad::texto($quedan, $item->unidad) . '.');
 
             $importe = fn (int|float $n) => round((float) $item->subtotal * $n / ($item->cantidad ?: 1), 2);
@@ -83,6 +83,7 @@ class DevolucionService
 
         // A la tarjeta no se regresa más de lo que se cobró con ella (ventas mixtas).
         $enTarjeta = round((float) $venta->pagos->where('metodo', 'tarjeta')->sum('monto')
+            + ($venta->tipo_pago === 'anticipo' ? (float) $venta->pedido?->pagos()->where('metodo_pago', 'tarjeta')->sum('monto') : 0)
             + (float) $previas->flatMap->pagos->where('metodo', 'tarjeta')->sum('monto'), 2);
 
         $puntos = fn (int $n) => (int) floor($n * $parte('despues') + 1e-9) - (int) floor($n * $parte('antes') + 1e-9);

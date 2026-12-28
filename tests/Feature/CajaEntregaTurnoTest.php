@@ -14,6 +14,8 @@ class CajaEntregaTurnoTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected bool $cuentasCuadran = false; // pone saldos y existencias a mano
+
     private User $abi;
     private User $fati;
     private Sucursal $sucursal;

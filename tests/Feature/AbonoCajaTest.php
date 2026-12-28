@@ -18,6 +18,8 @@ class AbonoCajaTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected bool $cuentasCuadran = false; // pone saldos y existencias a mano
+
     private Empresa $empresa;
     private User $ana;
     private Cliente $cliente;

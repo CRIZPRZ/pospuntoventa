@@ -22,10 +22,11 @@ class EmpresaController extends Controller
 {
     public function index()
     {
-        $empresas = Empresa::with('plan:id,nombre,precio_mensual,color')
-            ->withCount(['usuarios', 'modulos' => fn($q) => $q->where('activo', true)])
+        $empresas = Empresa::with('plan:id,nombre,precio_mensual,color', 'modulos')
+            ->withCount('usuarios')
             ->orderByDesc('created_at')
-            ->get();
+            ->get()
+            ->each(fn (Empresa $e) => $e->setAttribute('modulos_count', count(Empresa::activosDe($e->modulos)))->unsetRelation('modulos'));
 
         return response()->json(['data' => $empresas]);
     }
@@ -101,14 +102,7 @@ class EmpresaController extends Controller
             ]);
 
             // Crear módulos habilitados
-            $modulos = $data['modulos'] ?? $this->modulosDefault();
-            foreach ($modulos as $key) {
-                EmpresaModulo::create([
-                    'empresa_id'  => $empresa->id,
-                    'modulo_key'  => $key,
-                    'activo'      => true,
-                ]);
-            }
+            $empresa->guardarModulos($data['modulos'] ?? [...$this->modulosDefault(), ...array_keys(Empresa::SUBMODULOS)]);
 
             return response()->json(['data' => $empresa->load('modulos')], 201);
         });
@@ -164,13 +158,7 @@ class EmpresaController extends Controller
 
         // Elimina los existentes y recrea
         $empresa->modulos()->delete();
-        foreach ($data['modulos'] as $key) {
-            EmpresaModulo::create([
-                'empresa_id' => $empresa->id,
-                'modulo_key' => $key,
-                'activo'     => true,
-            ]);
-        }
+        $empresa->guardarModulos($data['modulos']);
 
         return response()->json(['data' => $empresa->fresh()->load('modulos')]);
     }

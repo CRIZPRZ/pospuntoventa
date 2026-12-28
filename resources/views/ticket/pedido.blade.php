@@ -79,6 +79,7 @@
         @php
           $statusMap = [
             'pendiente'  => ['label'=>'Pendiente',  'class'=>'badge-orange'],
+            'confirmado' => ['label'=>'Confirmado', 'class'=>'badge-teal'],
             'en_proceso' => ['label'=>'En proceso', 'class'=>'badge-teal'],
             'listo'      => ['label'=>'Listo',      'class'=>'badge-green'],
             'entregado'  => ['label'=>'Entregado',  'class'=>'badge-green'],
@@ -142,15 +143,19 @@
     </table>
   </div>
 
+  @php $desglose = $pedido->desglose(); @endphp
   <div class="totals" style="margin-top:14px">
-    <div class="trow"><span class="trow-label">Subtotal</span><span class="trow-val">${{ number_format((float)$pedido->subtotal,2) }}</span></div>
+    <div class="trow"><span class="trow-label">Subtotal</span><span class="trow-val">${{ number_format($desglose['bruto'],2) }}</span></div>
     @if((float)$pedido->descuento > 0)
-      <div class="trow"><span class="trow-label">Descuento {{ $pedido->descuento }}%</span><span class="trow-val" style="color:#dc2626">-${{ number_format($pedido->subtotal*$pedido->descuento/100,2) }}</span></div>
+      <div class="trow"><span class="trow-label">Descuento {{ $pedido->descuento }}%</span><span class="trow-val" style="color:#dc2626">-${{ number_format($desglose['descuento'],2) }}</span></div>
     @endif
     @if((float)$pedido->impuesto_pct > 0)
-      <div class="trow"><span class="trow-label">IVA {{ $pedido->impuesto_pct }}%</span><span class="trow-val">${{ number_format($pedido->subtotal*(1-$pedido->descuento/100)*$pedido->impuesto_pct/100,2) }}</span></div>
+      <div class="trow"><span class="trow-label">IVA {{ $pedido->impuesto_pct }}%</span><span class="trow-val">${{ number_format($desglose['impuesto'],2) }}</span></div>
     @endif
     <div class="trow grand"><span class="trow-label">Total</span><span class="trow-val">${{ number_format((float)$pedido->total,2) }}</span></div>
+    @foreach($pedido->renglonesPago() as $etiqueta => $monto)
+      <div class="trow"><span class="trow-label">{{ $etiqueta }}</span><span class="trow-val">${{ number_format($monto,2) }}</span></div>
+    @endforeach
   </div>
 
   @if($pedido->notas)

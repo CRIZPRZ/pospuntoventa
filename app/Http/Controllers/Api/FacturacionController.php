@@ -883,7 +883,7 @@ class FacturacionController extends Controller
             // Folio de la venta: CFDI Express lo imprime como folio visible y es estable
             // entre reintentos (la idempotencia depende de que el cuerpo no cambie).
             'referencia'  => $venta->folio,
-            'forma_pago'  => $venta->tipo_pago === 'mixto' ? $this->formaPagoFiscor($venta) : $this->mapFormaPago($venta->tipo_pago), // mixto: el método con mayor monto (regla del SAT)
+            'forma_pago'  => $this->formaPagoFiscor($venta),
             'metodo_pago' => 'PUE',
             'tasa_iva'    => $tasaIva,
             'emisor'      => [
@@ -1114,30 +1114,11 @@ class FacturacionController extends Controller
      */
     private function formaPagoFiscor(Venta $venta): string
     {
-        $tipo = $venta->tipo_pago;
-        if ($tipo === 'mixto') {
-            $tipo = \App\Models\Pago::where('venta_id', $venta->id)
-                ->selectRaw('metodo, SUM(monto) as total')
-                ->groupBy('metodo')
-                ->orderByDesc('total')
-                ->value('metodo') ?? 'efectivo';
-        }
-
-        return match ($tipo) {
+        return match ($venta->metodoPrincipal()) {
             'efectivo'      => '01',
             'transferencia' => '03',
             'tarjeta'       => '04',
             default         => '99',
-        };
-    }
-
-    private function mapFormaPago(string $tipo): string
-    {
-        return match ($tipo) {
-            'efectivo' => '01',
-            'tarjeta'  => '04',
-            'credito'  => '99',
-            default    => '99',
         };
     }
 }
