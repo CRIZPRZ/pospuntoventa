@@ -145,6 +145,32 @@ class ComprasController extends Controller
         return response()->json(['message' => 'Quitado de la lista']);
     }
 
+    /** POST /api/inventario/negados/lista {negados: [{id, veces}]} — salieron en el Excel de compra. */
+    public function negadosEnLista(Request $request)
+    {
+        $this->puedeSurtir($request);
+        $this->compras->negadosEnLista($this->validarNegados($request), $this->sucursalId());
+
+        return response()->json(['message' => 'Lista guardada']);
+    }
+
+    /** POST /api/inventario/negados/surtir {negados: [{id, veces}]} — ya los trajeron; no mueve existencias. */
+    public function surtirNegados(Request $request)
+    {
+        $this->puedeSurtir($request);
+
+        return response()->json(['quitados' => $this->compras->surtirNegados($this->validarNegados($request), $this->sucursalId())]);
+    }
+
+    private function validarNegados(Request $request): array
+    {
+        return $request->validate([
+            'negados'         => ['required', 'array', 'max:2000'],
+            'negados.*.id'    => ['required', 'integer'],
+            'negados.*.veces' => ['required', 'integer', 'min:1'],
+        ], ['negados.required' => 'Elige al menos un producto.'])['negados'];
+    }
+
     private function puedeSurtir(Request $request): void
     {
         abort_unless($request->user()->canAny(['registrar entradas', 'gestionar productos']), 403, 'No tienes permiso para surtir mercancía.');

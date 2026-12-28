@@ -82,15 +82,51 @@ class ComprasService
         ];
     }
 
-    /** Lo que han pedido y no había, lo más pedido primero. `producto` null = no está en Productos. */
+    /**
+     * Lo que han pedido y no había, lo más pedido primero. `producto` null = no está en Productos.
+     * `lista`: `si` = iba en la última lista de compra, `nuevo` = lo pidieron después, `no` = quedó de antes,
+     * null = nunca han bajado una lista.
+     */
     public function negados(?int $sucursalId): Collection
     {
         $enCamino = $this->enCamino($sucursalId);
+        // También cuentan los ya cerrados: si todo lo de la lista llegó, lo que queda se pidió después.
+        $ultima = ProductoNegado::query()->when($sucursalId, fn ($q) => $q->where('sucursal_id', $sucursalId))
+            ->whereNotNull('lista_at')->latest('lista_at')->first()?->lista_at;
 
         return $this->pendientesNegados($sucursalId)->with('producto:id,nombre,stock,unidad')->orderByDesc('veces')->orderByDesc('updated_at')->get()
             ->map(fn (ProductoNegado $n) => $n->only(['id', 'piezas', 'veces', 'updated_at']) + [
                 'nombre' => $n->producto?->nombre ?? $n->nombre, 'producto' => $n->producto, 'en_camino' => $enCamino[$n->producto_id] ?? 0,
+                'lista' => ! $ultima ? null : ($n->lista_at ? 'si' : ($n->updated_at->gte($ultima) ? 'nuevo' : 'no')),
             ]);
+    }
+
+    /** Estos negados salieron en la lista de compra que se bajó. */
+    public function negadosEnLista(array $negados, ?int $sucursalId): void
+    {
+        $this->sinCambios($negados, $sucursalId)->toBase()->update(['lista_at' => now()]); // toBase: no toca updated_at, que es cuándo lo pidieron
+    }
+
+    /** Volvieron de surtir: quita los que se consiguieron. Los demás siguen pendientes para la próxima vuelta. */
+    public function surtirNegados(array $negados, ?int $sucursalId): int
+    {
+        return DB::transaction(function () use ($negados, $sucursalId) {
+            $quitados = $this->sinCambios($negados, $sucursalId)->update(['cerrado_at' => now()]);
+            $this->pendientesNegados($sucursalId)->toBase()->update(['lista_at' => null]);
+
+            return $quitados;
+        });
+    }
+
+    /** Pendientes de [{id, veces}] que nadie volvió a pedir desde que se vieron en pantalla. */
+    private function sinCambios(array $negados, ?int $sucursalId)
+    {
+        return $this->pendientesNegados($sucursalId)->where(function ($q) use ($negados) {
+            $q->whereRaw('1 = 0');
+            foreach (collect($negados)->groupBy('veces') as $veces => $grupo) {
+                $q->orWhere(fn ($g) => $g->where('veces', $veces)->whereIntegerInRaw('id', $grupo->pluck('id')->all()));
+            }
+        });
     }
 
     /** Anota un producto negado. Si ya estaba pendiente suma las piezas en vez de repetirlo. */
@@ -105,7 +141,7 @@ class ComprasService
             if (! $previo) {
                 return ProductoNegado::create(['producto_id' => $producto?->id, 'nombre' => $nombre, 'piezas' => $piezas, 'user_id' => $userId]);
             }
-            $previo->update(['piezas' => $previo->piezas + $piezas, 'veces' => $previo->veces + 1, 'user_id' => $userId]);
+            $previo->update(['piezas' => $previo->piezas + $piezas, 'veces' => $previo->veces + 1, 'user_id' => $userId, 'lista_at' => null]);
 
             return $previo;
         });

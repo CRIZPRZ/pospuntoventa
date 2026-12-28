@@ -228,6 +228,42 @@ class ComprasTest extends TestCase
         $this->getJson($url)->assertJsonCount(0);
     }
 
+    public function test_ya_fui_a_surtir_quita_lo_de_la_lista_y_conserva_lo_nuevo(): void
+    {
+        $url = '/api/inventario/negados';
+        $pedir = fn (string $n) => ['id' => $this->postJson($url, ['nombre' => $n, 'piezas' => 1])->assertCreated()->json('id'), 'veces' => 1];
+        $lista = fn () => collect($this->getJson($url)->json())->pluck('lista', 'nombre')->sortKeys()->all();
+
+        [$a, $b, $c] = array_map($pedir, ['A', 'B', 'C']);
+        $this->assertSame(['A' => null, 'B' => null, 'C' => null], $lista());
+        $pedido = $this->getJson($url)->json('0.updated_at');
+
+        // Se lleva A y B. Mientras compra le piden D, y otra vez B.
+        $this->travel(5)->minutes();
+        $this->postJson("{$url}/lista", ['negados' => [$a, $b]])->assertOk();
+        $this->assertSame(['A' => 'si', 'B' => 'si', 'C' => 'no'], $lista());
+        $this->assertSame($pedido, $this->getJson($url)->json('0.updated_at')); // conserva cuándo lo pidieron
+        $this->travel(5)->minutes();
+        $pedir('D');
+        $pedir('b');
+        $this->assertSame(['A' => 'si', 'B' => 'nuevo', 'C' => 'no', 'D' => 'nuevo'], $lista());
+
+        // La pantalla no se había enterado de que volvieron a pedir B: ese no se pierde.
+        $this->postJson("{$url}/surtir", ['negados' => [$a, $b]])->assertOk()->assertJsonPath('quitados', 1);
+        $this->assertSame(['B' => 'nuevo', 'C' => 'no', 'D' => 'nuevo'], $lista());
+
+        // Lo que iba en la lista y no se consiguió queda pendiente, ya sin marcar.
+        $this->travel(5)->minutes();
+        $this->postJson("{$url}/lista", ['negados' => [['id' => $b['id'], 'veces' => 2], $c]])->assertOk();
+        $this->postJson("{$url}/surtir", ['negados' => [['id' => $b['id'], 'veces' => 2]]])->assertJsonPath('quitados', 1);
+        $this->assertSame(['C' => 'no', 'D' => 'no'], $lista());
+        $this->postJson("{$url}/surtir", ['negados' => []])->assertStatus(422);
+
+        // Otro negocio no puede quitarlos.
+        app()->instance('tenant_id', $this->empresa->id + 1);
+        $this->assertSame(0, app(\App\Services\ComprasService::class)->surtirNegados([$c], null));
+    }
+
     public function test_el_cajero_anota_negados_pero_no_administra_la_lista(): void
     {
         $cajero = User::query()->create(['name' => 'C', 'email' => 'caj@example.test', 'password' => 'secret123', 'empresa_id' => $this->empresa->id]);
@@ -235,6 +271,9 @@ class ComprasTest extends TestCase
         Sanctum::actingAs($cajero);
         $id = $this->postJson('/api/inventario/negados', ['nombre' => 'Algo', 'piezas' => 1])->assertCreated()->json('id');
         $this->postJson("/api/inventario/negados/{$id}/quitar")->assertForbidden();
+        foreach (['lista', 'surtir'] as $ruta) {
+            $this->postJson("/api/inventario/negados/{$ruta}", ['negados' => [['id' => $id, 'veces' => 1]]])->assertForbidden();
+        }
         app()->instance('tenant_id', $this->empresa->id + 1);
         $this->assertSame(0, \App\Models\ProductoNegado::count());
     }

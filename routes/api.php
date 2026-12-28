@@ -120,6 +120,8 @@ Route::middleware(['auth:sanctum', 'check.trial'])->group(function () {
     // Productos negados: se anotan desde el POS
     Route::get('inventario/negados', [ComprasController::class, 'negados']);
     Route::post('inventario/negados', [ComprasController::class, 'anotarNegado']);
+    Route::post('inventario/negados/lista', [ComprasController::class, 'negadosEnLista']);
+    Route::post('inventario/negados/surtir', [ComprasController::class, 'surtirNegados']);
     Route::post('inventario/negados/{negado}/quitar', [ComprasController::class, 'quitarNegado'])->whereNumber('negado');
 
     // Kardex

@@ -11,9 +11,9 @@ class ProductoNegado extends Model
 {
     protected $table = 'productos_negados';
 
-    protected $fillable = ['empresa_id', 'sucursal_id', 'producto_id', 'nombre', 'piezas', 'veces', 'user_id', 'cerrado_at'];
+    protected $fillable = ['empresa_id', 'sucursal_id', 'producto_id', 'nombre', 'piezas', 'veces', 'user_id', 'cerrado_at', 'lista_at'];
 
-    protected $casts = ['piezas' => 'integer', 'veces' => 'integer', 'cerrado_at' => 'datetime'];
+    protected $casts = ['piezas' => 'integer', 'veces' => 'integer', 'cerrado_at' => 'datetime', 'lista_at' => 'datetime'];
 
     protected static function booted(): void
     {
